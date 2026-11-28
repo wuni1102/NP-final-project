@@ -400,6 +400,10 @@ uint32_t proto_pack_state_sync(uint8_t *dst, const PktStateSync *pkt) {
         write_u8(dst, &offset, m->mech_type);
         write_i16(dst, &offset, m->x);
         write_i16(dst, &offset, m->y);
+        write_i16(dst, &offset, m->w);
+        write_i16(dst, &offset, m->h);
+        write_u8(dst, &offset, m->required_players);
+        write_u8(dst, &offset, m->active_players);
         write_i16(dst, &offset, m->value);
     }
 
@@ -438,7 +442,7 @@ bool proto_unpack_state_sync(const uint8_t *src, uint32_t len, PktStateSync *out
     uint8_t m_count = read_u8(src, &offset);
     if (m_count > MAX_MECHANISMS) return false;
 
-    const size_t mech_entry_size = 8; /* 1+1+2+2+2 */
+    const size_t mech_entry_size = 14; /* 1+1+2+2+2+2+1+1+2 */
     if (len < offset + (size_t)m_count * mech_entry_size) return false;
 
     out->mechanism_count = m_count;
@@ -448,6 +452,10 @@ bool proto_unpack_state_sync(const uint8_t *src, uint32_t len, PktStateSync *out
         m->mech_type = read_u8(src, &offset);
         m->x         = read_i16(src, &offset);
         m->y         = read_i16(src, &offset);
+        m->w         = read_i16(src, &offset);
+        m->h         = read_i16(src, &offset);
+        m->required_players = read_u8(src, &offset);
+        m->active_players   = read_u8(src, &offset);
         m->value     = read_i16(src, &offset);
     }
 

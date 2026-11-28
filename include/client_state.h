@@ -28,6 +28,12 @@ typedef enum {
     SCREEN_IN_GAME              /* 60 FPS 遊戲進行中 (渲染 + 輸入採集) */
 } ClientScreenState;
 
+typedef enum {
+    EXIT_MENU_NONE = 0,
+    EXIT_MENU_LOBBY,
+    EXIT_MENU_GAME
+} ExitMenuMode;
+
 /* =========================================================================
  * 2. 快捷溝通短語表與貓咪角色色票定義
  * ========================================================================= */
@@ -171,6 +177,8 @@ typedef struct {
     bool              popup_visible;
     bool              popup_kick_to_lobby;
     char              popup_text[MAX_ERROR_MSG_LEN];
+    ExitMenuMode      exit_menu_mode;
+    bool              exit_menu_escape_held;
 } ClientContext;
 
 /* =========================================================================

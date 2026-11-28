@@ -54,9 +54,13 @@ void update_ingame_input(ClientContext *ctx) {
         return;
     }
 
-    /* ESC 退出目前關卡返回選關畫面 (0x0108) */
+    /* ESC：開啟關卡退出選單，不立即離開關卡 */
     if (IsKeyPressed(KEY_ESCAPE)) {
-        net_send_exit_level(ctx);
+        ctx->popup_visible = true;
+        ctx->exit_menu_mode = EXIT_MENU_GAME;
+        ctx->exit_menu_escape_held = true;
+        strncpy(ctx->popup_text, "Exit the match?", MAX_ERROR_MSG_LEN - 1);
+        ctx->popup_text[MAX_ERROR_MSG_LEN - 1] = '\0';
         return;
     }
 
@@ -130,11 +134,14 @@ void update_ingame_input(ClientContext *ctx) {
 /* =========================================================================
  * 內部繪圖輔助：繪製 8 種動態機關 (對應 maps.h -> MechanismType)
  * ========================================================================= */
-static void draw_mechanism(const MechanismNetState *m) {
+static void draw_mechanism(const MechanismNetState *m, uint8_t player_count) {
+    float mw = (m->w > 0) ? (float)m->w : 0.0f;
+    float mh = (m->h > 0) ? (float)m->h : 0.0f;
+
     switch (m->mech_type) {
         case MECH_COUNT_PLATFORM: {
             /* 1. 計數升降平台：顯示尚需站上去的玩家數量 */
-            Rectangle box = { (float)m->x, (float)m->y, 140.0f, 24.0f };
+            Rectangle box = { (float)m->x, (float)m->y, mw > 0 ? mw : 140.0f, mh > 0 ? mh : 24.0f };
             bool done = (m->value <= 0);
             DrawRectangleRounded(box, 0.2f, 6, done ? (Color){ 110, 210, 120, 255 } : (Color){ 245, 115, 95, 255 });
             DrawRectangleRoundedLinesEx(box, 0.2f, 6, 2.5f, COL_TEXT_INK);
@@ -147,14 +154,29 @@ static void draw_mechanism(const MechanismNetState *m) {
         }
         case MECH_MOVING_PLATFORM: {
             /* 2. 移動平台 */
-            Rectangle plat = { (float)m->x, (float)m->y, 120.0f, 20.0f };
+            Rectangle plat = { (float)m->x, (float)m->y, mw > 0 ? mw : 120.0f, mh > 0 ? mh : 20.0f };
             DrawRectangleRounded(plat, 0.3f, 6, (Color){ 95, 175, 230, 255 });
             DrawRectangleRoundedLinesEx(plat, 0.3f, 6, 2.0f, (Color){ 45, 105, 155, 255 });
+
+            if (m->required_players > 0) {
+                uint8_t required = m->required_players;
+                if (required == MECH_REQUIRE_ALL_PLAYERS) required = player_count > 0 ? player_count : 1;
+                int remaining = (int)required - (int)m->active_players;
+                if (remaining < 0) remaining = 0;
+
+                char need_txt[16];
+                snprintf(need_txt, sizeof(need_txt), "%d", remaining);
+                int tw = MeasureText(need_txt, 18);
+                DrawText(need_txt,
+                         (int)(plat.x + (plat.width - tw) * 0.5f),
+                         (int)(plat.y + (plat.height - 18.0f) * 0.5f),
+                         18, WHITE);
+            }
             break;
         }
         case MECH_SWEEPING_BAR: {
             /* 3. 掃蕩桿 */
-            Rectangle bar = { (float)m->x, (float)m->y, 24.0f, 40.0f };
+            Rectangle bar = { (float)m->x, (float)m->y, mw > 0 ? mw : 24.0f, mh > 0 ? mh : 40.0f };
             DrawRectangleRec(bar, (Color){ 225, 65, 65, 255 });
             DrawRectangleLinesEx(bar, 2.0f, COL_TEXT_INK);
             break;
@@ -162,12 +184,14 @@ static void draw_mechanism(const MechanismNetState *m) {
         case MECH_SYNC_BUTTON: {
             /* 4. 時間同步按鈕 (value != 0 表示已踩下綠燈，否則紅燈) */
             bool pressed = (m->value != 0);
-            DrawRectangle(m->x - 2, m->y + 8, 36, 8, (Color){ 110, 110, 115, 255 });
+            float bw = mw > 0 ? mw : 32.0f;
+            float bh = mh > 0 ? mh : 16.0f;
+            DrawRectangle(m->x - 2, m->y + 8, (int)(bw + 4), 8, (Color){ 110, 110, 115, 255 });
             DrawRectangle(
                 m->x + 2,
                 pressed ? (m->y + 4) : (m->y - 2),
-                28,
-                pressed ? 4 : 10,
+                (int)(bw - 4),
+                pressed ? (int)(bh * 0.25f) : (int)(bh * 0.625f),
                 pressed ? (Color){ 60, 205, 95, 255 } : (Color){ 235, 70, 70, 255 }
             );
             break;
@@ -176,30 +200,35 @@ static void draw_mechanism(const MechanismNetState *m) {
             /* 5. 視線鬼魂 (低 8 bits = 朝向 0:上 1:下 2:左 3:右，bit 8 = 是否凍結) */
             int dir     = (m->value & 0xFF);
             bool frozen = (((m->value >> 8) & 1) != 0);
-            float cx = (float)m->x + 20.0f;
-            float cy = (float)m->y + 20.0f;
+            float gw = mw > 0 ? mw : 40.0f;
+            float gh = mh > 0 ? mh : 44.0f;
+            float cx = (float)m->x + gw * 0.5f;
+            float cy = (float)m->y + gh * 0.4545f;
+            float radius = gh * 0.4545f;
 
             Color body = frozen ? (Color){ 165, 215, 245, 210 } : (Color){ 245, 245, 255, 235 };
-            DrawCircle((int)cx, (int)cy, 20.0f, body);
-            DrawRectangle((int)(cx - 20), (int)cy, 40, 18, body);
-            DrawCircleLines((int)cx, (int)cy, 20.0f, (Color){ 120, 130, 160, 255 });
+            DrawCircle((int)cx, (int)cy, radius, body);
+            DrawRectangle((int)(cx - gw * 0.5f), (int)cy, (int)gw, (int)(gh * 0.4091f), body);
+            DrawCircleLines((int)cx, (int)cy, radius, (Color){ 120, 130, 160, 255 });
 
             /* 鬼魂眼睛 */
-            DrawCircle((int)(cx - 7), (int)(cy - 4), 3.0f, COL_TEXT_INK);
-            DrawCircle((int)(cx + 7), (int)(cy - 4), 3.0f, COL_TEXT_INK);
+            DrawCircle((int)(cx - gw * 0.175f), (int)(cy - gh * 0.0909f), 3.0f, COL_TEXT_INK);
+            DrawCircle((int)(cx + gw * 0.175f), (int)(cy - gh * 0.0909f), 3.0f, COL_TEXT_INK);
 
             /* 頭頂視線方向箭頭提示 */
             const char *arrow = (dir == 0) ? "^" : (dir == 1) ? "v" : (dir == 2) ? "<-" : "->";
             DrawText(arrow, (int)(cx - 8), (int)(cy - 42), 18, frozen ? BLUE : RED);
             if (frozen) {
-                DrawRectangleLines((int)(cx - 24), (int)(cy - 24), 48, 46, (Color){ 80, 185, 255, 255 });
+                DrawRectangleLines((int)((float)m->x - 4), (int)((float)m->y - 4), (int)(gw + 8), (int)(gh + 8), (Color){ 80, 185, 255, 255 });
             }
             break;
         }
         case MECH_GOAL_PIPE: {
             /* 6. 鬼魂目標綠色水管 */
-            Rectangle tube = { (float)m->x + 4.0f, (float)m->y + 12.0f, 40.0f, 44.0f };
-            Rectangle rim  = { (float)m->x, (float)m->y, 48.0f, 14.0f };
+            float pw = mw > 0 ? mw : 48.0f;
+            float ph = mh > 0 ? mh : 56.0f;
+            Rectangle tube = { (float)m->x + pw * 0.083f, (float)m->y + ph * 0.214f, pw * 0.833f, ph * 0.786f };
+            Rectangle rim  = { (float)m->x, (float)m->y, pw, ph * 0.25f };
             DrawRectangleRec(tube, (Color){ 55, 185, 85, 255 });
             DrawRectangleLinesEx(tube, 2.0f, (Color){ 28, 110, 45, 255 });
             DrawRectangleRec(rim, (Color){ 75, 210, 105, 255 });
@@ -208,7 +237,9 @@ static void draw_mechanism(const MechanismNetState *m) {
         }
         case MECH_FAN: {
             /* 7. 吹風電風扇與氣流粒子 */
-            Rectangle fan = { (float)m->x, (float)m->y, 48.0f, 64.0f };
+            float fw = mw > 0 ? mw : 48.0f;
+            float fh = mh > 0 ? mh : 64.0f;
+            Rectangle fan = { (float)m->x, (float)m->y, fw, fh };
             DrawRectangleRec(fan, (Color){ 95, 110, 125, 255 });
             DrawRectangleLinesEx(fan, 2.0f, COL_TEXT_INK);
 
@@ -217,15 +248,15 @@ static void draw_mechanism(const MechanismNetState *m) {
             float range = 180.0f;
             for (int p = 0; p < 4; p++) {
                 float phase = fmodf(g_game.anim_time * 160.0f + p * (range / 4.0f), range);
-                float px = (dir_sign < 0) ? ((float)m->x - phase) : ((float)m->x + 48.0f + phase);
-                float py = (float)m->y + 12.0f + p * 13.0f;
+                float px = (dir_sign < 0) ? ((float)m->x - phase) : ((float)m->x + fw + phase);
+                float py = (float)m->y + fh * 0.1875f + p * fh * 0.203125f;
                 DrawLineEx((Vector2){ px, py }, (Vector2){ px + dir_sign * 16.0f, py }, 2.0f, (Color){ 130, 215, 255, 200 });
             }
             break;
         }
         case MECH_SPRING: {
             /* 8. 彈簧床 */
-            Rectangle pad = { (float)m->x, (float)m->y, 36.0f, 24.0f };
+            Rectangle pad = { (float)m->x, (float)m->y, mw > 0 ? mw : 36.0f, mh > 0 ? mh : 24.0f };
             DrawRectangleRec(pad, (Color){ 245, 155, 45, 255 });
             DrawRectangleLinesEx(pad, 2.0f, COL_TEXT_INK);
             break;
@@ -434,7 +465,7 @@ void draw_ingame_world(ClientContext *ctx) {
     /* 2. 繪製動態機關 (優先使用快照動態座標，若尚未收到快照則顯示初始位置) */
     if (snap->mechanism_count > 0) {
         for (int i = 0; i < snap->mechanism_count && i < MAX_MECHANISMS; i++) {
-            draw_mechanism(&snap->mechanisms[i]);
+            draw_mechanism(&snap->mechanisms[i], snap->player_count);
         }
     } else {
         for (int i = 0; i < map->mechanism_count && i < MAX_INIT_MECHANISMS; i++) {
@@ -443,9 +474,16 @@ void draw_ingame_world(ClientContext *ctx) {
                 .mech_type = map->mechanisms[i].mech_type,
                 .x         = map->mechanisms[i].x,
                 .y         = map->mechanisms[i].y,
+                .w         = map->mechanisms[i].w,
+                .h         = map->mechanisms[i].h,
+                .required_players = map->mechanisms[i].required_players,
+                .active_players   = 0,
                 .value     = map->mechanisms[i].init_value
             };
-            draw_mechanism(&init_m);
+            draw_mechanism(&init_m,
+                           ctx->local_room_info.member_count > 0
+                               ? ctx->local_room_info.member_count
+                               : 1);
         }
     }
 
@@ -463,7 +501,7 @@ void draw_ingame_world(ClientContext *ctx) {
     snprintf(hud_left, sizeof(hud_left), "STAGE %u: %s", lvl_id, map->level_name);
     DrawText(hud_left, 20, 9, 20, WHITE);
 
-    const char *hud_right = "[WASD/Arrows] Move & Jump   [TAB / 1-6] Quick Chat   [Right Click] Ping   [ESC] Exit";
+    const char *hud_right = "[WASD/Arrows] Move & Jump   [TAB / 1-6] Quick Chat   [Right Click] Ping   [ESC] Menu";
     DrawText(hud_right, WORLD_WIDTH - MeasureText(hud_right, 16) - 20, 11, 16, (Color){ 240, 225, 195, 255 });
 
     /* 6. Tab 快捷短語輪盤 (若按住 Tab) */

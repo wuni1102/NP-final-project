@@ -27,6 +27,14 @@ typedef struct {
 
     char room_id_buf[16];
     bool room_id_edit;
+
+    uint32_t lobby_room_id;
+    uint8_t  lobby_member_count;
+    float    lobby_x[MAX_PLAYERS_PER_ROOM];
+    float    lobby_y[MAX_PLAYERS_PER_ROOM];
+    float    lobby_vy[MAX_PLAYERS_PER_ROOM];
+    int8_t   lobby_facing[MAX_PLAYERS_PER_ROOM];
+    bool     lobby_grounded[MAX_PLAYERS_PER_ROOM];
 } UiMenuState;
 
 static UiMenuState g_ui = {
@@ -290,68 +298,195 @@ void draw_screen_waiting(ClientContext *ctx) {
 
     const PktRoomUpdate *room = &ctx->local_room_info;
     bool am_i_host = (ctx->my_player_id == room->host_id);
+    const LobbyMapData *lobby = &LOBBY_MAP;
 
-    char header[64];
-    snprintf(header, sizeof(header), "WAITING ROOM  #%u", room->room_id);
-    DrawText(header, 60, 36, 40, COL_TITLE_ORANGE);
+    if (IsKeyPressed(KEY_ESCAPE) && !ctx->popup_visible) {
+        ctx->popup_visible = true;
+        ctx->exit_menu_mode = EXIT_MENU_LOBBY;
+        ctx->exit_menu_escape_held = true;
+        strncpy(ctx->popup_text, "Leave this room?", MAX_ERROR_MSG_LEN - 1);
+        ctx->popup_text[MAX_ERROR_MSG_LEN - 1] = '\0';
+    }
 
-    char count_info[64];
-    snprintf(count_info, sizeof(count_info), "Players: %u / %d", room->member_count, MAX_PLAYERS_PER_ROOM);
-    DrawText(count_info, WORLD_WIDTH - MeasureText(count_info, 26) - 60, 46, 26, COL_TEXT_DARK);
+    if (g_ui.lobby_room_id != room->room_id ||
+        g_ui.lobby_member_count != room->member_count) {
+        g_ui.lobby_room_id = room->room_id;
+        g_ui.lobby_member_count = room->member_count;
+        memset(g_ui.lobby_vy, 0, sizeof(g_ui.lobby_vy));
 
-    /* 中央 2x5 玩家席位網格 */
-    Rectangle board = { 60.0f, 100.0f, 1160.0f, 470.0f };
-    DrawRectangleRounded(board, 0.03f, 8, COL_PANEL_BG);
-    DrawRectangleRoundedLinesEx(board, 0.03f, 8, 2.5f, COL_PANEL_LINE);
-
-    for (int slot = 0; slot < MAX_PLAYERS_PER_ROOM; slot++) {
-        int col = slot % 2;
-        int row = slot / 2;
-        Rectangle cell = {
-            95.0f + col * 560.0f,
-            125.0f + row * 84.0f,
-            530.0f,
-            70.0f
-        };
-
-        if (slot < room->member_count) {
-            const RoomMemberInfo *m = &room->members[slot];
-            uint8_t pid = m->player_id;
-            Color cat_col = PLAYER_CAT_COLORS[pid % MAX_PLAYERS_PER_ROOM];
-            bool is_host  = (pid == room->host_id);
-            bool is_me    = (pid == ctx->my_player_id);
-
-            DrawRectangleRounded(cell, 0.2f, 6, is_me ? (Color){ 255, 242, 204, 255 } : (Color){ 250, 248, 242, 255 });
-            DrawRectangleRoundedLinesEx(cell, 0.2f, 6, 2.0f, is_me ? COL_TITLE_ORANGE : COL_PANEL_LINE);
-
-            draw_cat_avatar(cell.x + 42.0f, cell.y + 36.0f, 38.0f, cat_col, is_host);
-
-            char label[96];
-            snprintf(label, sizeof(label), "%s%s%s",
-                     m->nickname,
-                     is_host ? "  (HOST)" : "",
-                     is_me   ? "  [YOU]"  : "");
-            DrawText(label, (int)(cell.x + 82.0f), (int)(cell.y + 24.0f), 22, COL_TEXT_DARK);
-        } else {
-            DrawRectangleRounded(cell, 0.2f, 6, (Color){ 244, 242, 238, 255 });
-            DrawRectangleRoundedLinesEx(cell, 0.2f, 6, 1.5f, (Color){ 215, 210, 200, 255 });
-            DrawText("Waiting for player...", (int)(cell.x + 82.0f), (int)(cell.y + 24.0f), 20, COL_TEXT_MUTED);
+        for (uint8_t i = 0; i < room->member_count && i < MAX_PLAYERS_PER_ROOM; i++) {
+            uint8_t pid = room->members[i].player_id;
+            if (pid >= MAX_PLAYERS_PER_ROOM) continue;
+            g_ui.lobby_x[pid] = (float)(lobby->spawn_x + i * lobby->spawn_spacing_x);
+            g_ui.lobby_y[pid] = (float)(lobby->spawn_y);
+            g_ui.lobby_vy[pid] = 0.0f;
+            g_ui.lobby_facing[pid] = (pid == room->host_id) ? 1 : -1;
+            g_ui.lobby_grounded[pid] = true;
         }
     }
 
-    /* 底部操作列 */
-    if (GuiButton((Rectangle){ 60, 605, 220, 56 }, "Leave Room") && !ctx->popup_visible) {
-        net_disconnect(ctx);
-        ctx->current_screen = SCREEN_TITLE_LOGIN;
+    /* 本地玩家在等待場內移動與跳躍 */
+    uint8_t me = ctx->my_player_id;
+    if (me < MAX_PLAYERS_PER_ROOM) {
+        float dt = GetFrameTime();
+        float vx = 0.0f;
+        if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) {
+            vx -= (float)lobby->move_speed;
+            g_ui.lobby_facing[me] = -1;
+        }
+        if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) {
+            vx += (float)lobby->move_speed;
+            g_ui.lobby_facing[me] = 1;
+        }
+
+        if ((IsKeyPressed(KEY_W) || IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_SPACE)) &&
+            g_ui.lobby_grounded[me]) {
+            g_ui.lobby_vy[me] = (float)lobby->jump_velocity;
+            g_ui.lobby_grounded[me] = false;
+        }
+
+        g_ui.lobby_x[me] += vx * dt;
+        if (g_ui.lobby_x[me] < 24.0f) g_ui.lobby_x[me] = 24.0f;
+        if (g_ui.lobby_x[me] + 32.0f > WORLD_WIDTH - 24.0f) {
+            g_ui.lobby_x[me] = (float)(WORLD_WIDTH - 24 - 32);
+        }
+
+        g_ui.lobby_vy[me] += (float)lobby->gravity * dt;
+        g_ui.lobby_y[me] += g_ui.lobby_vy[me] * dt;
+
+        const float floor_y = (float)lobby->floor.y;
+        g_ui.lobby_grounded[me] = false;
+
+        for (int p = 0; p < lobby->platform_count && p < MAX_LOBBY_PLATFORMS; p++) {
+            const MapRect *platform = &lobby->platforms[p];
+            float px = (float)platform->x;
+            float py = (float)platform->y;
+            float pw = (float)platform->w;
+            float ph = (float)platform->h;
+            bool overlap_x = g_ui.lobby_x[me] + 32.0f > px &&
+                             g_ui.lobby_x[me] < px + pw;
+            bool overlap_y = g_ui.lobby_y[me] + 36.0f >= py &&
+                             g_ui.lobby_y[me] + 36.0f <= py + ph + 12.0f;
+            if (overlap_x && overlap_y && g_ui.lobby_vy[me] >= 0.0f) {
+                g_ui.lobby_y[me] = py - 36.0f;
+                g_ui.lobby_vy[me] = 0.0f;
+                g_ui.lobby_grounded[me] = true;
+            }
+        }
+
+        if (g_ui.lobby_y[me] + 36.0f >= floor_y) {
+            g_ui.lobby_y[me] = floor_y - 36.0f;
+            g_ui.lobby_vy[me] = 0.0f;
+            g_ui.lobby_grounded[me] = true;
+        }
     }
 
-    if (am_i_host) {
-        if (GuiButton((Rectangle){ 880, 605, 340, 56 }, "START GAME  >>") && !ctx->popup_visible) {
+    /* 頂部參考圖風格：房間 ID 與人數 */
+    const char *title = "LOBBY";
+    DrawText(title, WORLD_WIDTH - MeasureText(title, 34) - 60, 16, 34, COL_TITLE_ORANGE);
+
+    char room_id[32];
+    snprintf(room_id, sizeof(room_id), "ID:%u", room->room_id);
+    int room_id_w = MeasureText(room_id, 28);
+    DrawText(room_id, (WORLD_WIDTH - room_id_w) / 2, 58, 28, COL_TEXT_DARK);
+
+    char count_info[32];
+    snprintf(count_info, sizeof(count_info), "%u / %d", room->member_count, MAX_PLAYERS_PER_ROOM);
+    int count_w = MeasureText(count_info, 20);
+    DrawRectangleRounded((Rectangle){ 24.0f, 18.0f, (float)(count_w + 28), 34.0f }, 0.3f, 6, WHITE);
+    DrawRectangleRoundedLinesEx((Rectangle){ 24.0f, 18.0f, (float)(count_w + 28), 34.0f }, 0.3f, 6, 2.0f, COL_PANEL_LINE);
+    DrawText(count_info, 38, 25, 20, COL_TEXT_DARK);
+
+    /* 等待場地形：完整地板與高處裝飾平台 */
+    DrawRectangle(lobby->floor.x,
+                  lobby->floor.y,
+                  lobby->floor.w,
+                  lobby->floor.h,
+                  (Color){ 238, 198, 138, 255 });
+    DrawRectangle(lobby->floor.x,
+                  lobby->floor.y,
+                  lobby->floor.w,
+                  6,
+                  COL_PANEL_LINE);
+
+    for (int p = 0; p < lobby->platform_count && p < MAX_LOBBY_PLATFORMS; p++) {
+        const MapRect *platform = &lobby->platforms[p];
+        Rectangle box = {
+            (float)platform->x,
+            (float)platform->y,
+            (float)platform->w,
+            (float)platform->h
+        };
+        DrawRectangleRounded(box, 0.2f, 6, (Color){ 246, 218, 171, 255 });
+        DrawRectangleRoundedLinesEx(box, 0.2f, 6, 2.0f, COL_PANEL_LINE);
+    }
+
+    /* 繪製等待中的玩家，僅本地角色可由鍵盤控制 */
+    for (uint8_t i = 0; i < room->member_count && i < MAX_PLAYERS_PER_ROOM; i++) {
+        const RoomMemberInfo *m = &room->members[i];
+        if (m->player_id >= MAX_PLAYERS_PER_ROOM) continue;
+
+        uint8_t pid = m->player_id;
+        if (pid != me &&
+            g_ui.lobby_x[pid] == 0.0f &&
+            g_ui.lobby_y[pid] == 0.0f) {
+            g_ui.lobby_x[pid] = (float)(lobby->spawn_x + i * lobby->spawn_spacing_x);
+            g_ui.lobby_y[pid] = (float)lobby->spawn_y;
+        }
+
+        bool is_me = (pid == ctx->my_player_id);
+        bool is_host = (pid == room->host_id);
+        draw_cat_avatar(g_ui.lobby_x[pid] + 16.0f,
+                        g_ui.lobby_y[pid] + 20.0f,
+                        40.0f,
+                        PLAYER_CAT_COLORS[pid % MAX_PLAYERS_PER_ROOM],
+                        is_host);
+
+        int label_w = MeasureText(m->nickname, 16);
+        DrawText(m->nickname,
+                 (int)(g_ui.lobby_x[pid] + 16.0f - label_w * 0.5f),
+                 (int)(g_ui.lobby_y[pid] - 22.0f),
+                 16,
+                 is_me ? COL_TITLE_ORANGE : COL_TEXT_DARK);
+    }
+
+    /* 離開房間 */
+    if (GuiButton((Rectangle){ 24, 670, 180, 36 }, "Leave Room") && !ctx->popup_visible) {
+        ctx->popup_visible = true;
+        ctx->exit_menu_mode = EXIT_MENU_LOBBY;
+        ctx->exit_menu_escape_held = false;
+        strncpy(ctx->popup_text, "Leave this room?", MAX_ERROR_MSG_LEN - 1);
+        ctx->popup_text[MAX_ERROR_MSG_LEN - 1] = '\0';
+    }
+
+    bool enough_players = ENABLE_MOCK_SERVER
+                          ? room->member_count >= 1
+                          : room->member_count >= 2;
+    if (am_i_host && enough_players) {
+        Rectangle start = { 430.0f, 598.0f, 420.0f, 62.0f };
+        DrawRectangleRounded(start, 0.25f, 8, (Color){ 255, 244, 218, 255 });
+        DrawRectangleRoundedLinesEx(start, 0.25f, 8, 3.0f, COL_TITLE_ORANGE);
+
+        const char *prompt = "Press Enter or START";
+        DrawText(prompt, (int)(start.x + (start.width - MeasureText(prompt, 22)) * 0.5f),
+                 (int)(start.y + 18), 22, COL_TITLE_ORANGE);
+
+        if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) {
             net_send_start_game(ctx);
         }
+
+        if (GuiButton((Rectangle){ 840.0f, 598.0f, 260.0f, 62.0f }, "START GAME  >>") &&
+            !ctx->popup_visible) {
+            net_send_start_game(ctx);
+        }
+    } else if (!am_i_host && enough_players) {
+        const char *wait_msg = "Waiting for Host to press Enter...";
+        DrawText(wait_msg, (int)((WORLD_WIDTH - MeasureText(wait_msg, 20)) * 0.5f),
+                 610, 20, COL_TEXT_MUTED);
     } else {
-        const char *wait_msg = "Waiting for Host to start the game...";
-        DrawText(wait_msg, 1220 - MeasureText(wait_msg, 24), 620, 24, COL_TEXT_MUTED);
+        const char *wait_msg = "Waiting for another player...";
+        DrawText(wait_msg, (int)((WORLD_WIDTH - MeasureText(wait_msg, 20)) * 0.5f),
+                 610, 20, COL_TEXT_MUTED);
     }
 }
 
@@ -362,6 +497,14 @@ void draw_screen_level_select(ClientContext *ctx) {
     ClearBackground(COL_BG_CREAM);
 
     bool am_i_host = (ctx->my_player_id == ctx->local_room_info.host_id);
+
+    if (IsKeyPressed(KEY_ESCAPE) && !ctx->popup_visible) {
+        ctx->popup_visible = true;
+        ctx->exit_menu_mode = EXIT_MENU_LOBBY;
+        ctx->exit_menu_escape_held = true;
+        strncpy(ctx->popup_text, "Leave this room?", MAX_ERROR_MSG_LEN - 1);
+        ctx->popup_text[MAX_ERROR_MSG_LEN - 1] = '\0';
+    }
 
     DrawText("SELECT A STAGE", 60, 36, 42, COL_TITLE_ORANGE);
     if (!am_i_host) {
@@ -445,6 +588,82 @@ void draw_global_popup(ClientContext *ctx) {
     DrawRectangle(0, 0, WORLD_WIDTH, WORLD_HEIGHT, (Color){ 0, 0, 0, 130 });
 
     Rectangle box = { (WORLD_WIDTH - 460) / 2.0f, (WORLD_HEIGHT - 200) / 2.0f, 460.0f, 200.0f };
+
+    bool esc_pressed = false;
+    if (ctx->exit_menu_escape_held) {
+        if (IsKeyReleased(KEY_ESCAPE)) {
+            ctx->exit_menu_escape_held = false;
+        }
+    } else if (IsKeyPressed(KEY_ESCAPE)) {
+        esc_pressed = true;
+    }
+
+    if (ctx->exit_menu_mode == EXIT_MENU_LOBBY) {
+        int res = GuiMessageBox(box, "#191#Leave Room", ctx->popup_text, "Cancel");
+        Rectangle leave_btn = { box.x + 250.0f, box.y + box.height - 58.0f, 170.0f, 38.0f };
+
+        bool leave_clicked = GuiButton(leave_btn, "Leave");
+        if (res >= 0 || esc_pressed) {
+            ctx->popup_visible = false;
+            ctx->exit_menu_mode = EXIT_MENU_NONE;
+            ctx->exit_menu_escape_held = false;
+            ctx->popup_text[0] = '\0';
+        } else if (leave_clicked) {
+            net_leave_room(ctx);
+            memset(&ctx->local_room_info, 0, sizeof(ctx->local_room_info));
+            ctx->popup_visible = false;
+            ctx->exit_menu_mode = EXIT_MENU_NONE;
+            ctx->exit_menu_escape_held = false;
+            ctx->popup_text[0] = '\0';
+            ctx->current_screen = SCREEN_LOBBY;
+        }
+        return;
+    }
+
+    if (ctx->exit_menu_mode == EXIT_MENU_GAME) {
+        const char *title = "Match Menu";
+        DrawRectangleRounded(box, 0.08f, 8, COL_PANEL_BG);
+        DrawRectangleRoundedLinesEx(box, 0.08f, 8, 3.0f, COL_TITLE_ORANGE);
+        DrawText(title, (int)(box.x + 24), (int)(box.y + 18), 24, COL_TITLE_ORANGE);
+        DrawText(ctx->popup_text, (int)(box.x + 24), (int)(box.y + 58), 20, COL_TEXT_DARK);
+
+        Rectangle stage_btn = { box.x + 24.0f, box.y + 108.0f, 205.0f, 44.0f };
+        Rectangle leave_btn = { box.x + 24.0f, box.y + 158.0f, 205.0f, 44.0f };
+        Rectangle cancel_btn = { box.x + 250.0f, box.y + 108.0f, 186.0f, 44.0f };
+
+        if (GuiButton(stage_btn, "Back to Stage Select")) {
+            ctx->popup_visible = false;
+            ctx->exit_menu_mode = EXIT_MENU_NONE;
+            ctx->exit_menu_escape_held = false;
+            ctx->popup_text[0] = '\0';
+            net_send_exit_level(ctx);
+        }
+        if (GuiButton(leave_btn, "Leave & Close Room")) {
+            char nickname[MAX_NICKNAME_LEN];
+            strncpy(nickname, ctx->my_nickname, sizeof(nickname) - 1);
+            nickname[sizeof(nickname) - 1] = '\0';
+
+            net_leave_room(ctx);
+            char reason[MAX_ERROR_MSG_LEN];
+            snprintf(reason, sizeof(reason), "%s left the game. Room closed.", nickname);
+
+            ctx->popup_visible = true;
+            ctx->exit_menu_mode = EXIT_MENU_NONE;
+            ctx->exit_menu_escape_held = false;
+            strncpy(ctx->popup_text, reason, MAX_ERROR_MSG_LEN - 1);
+            ctx->popup_text[MAX_ERROR_MSG_LEN - 1] = '\0';
+            ctx->popup_kick_to_lobby = true;
+            ctx->current_screen = SCREEN_LOBBY;
+        }
+        if (GuiButton(cancel_btn, "Cancel") || esc_pressed) {
+            ctx->popup_visible = false;
+            ctx->exit_menu_mode = EXIT_MENU_NONE;
+            ctx->exit_menu_escape_held = false;
+            ctx->popup_text[0] = '\0';
+        }
+        return;
+    }
+
     int res = GuiMessageBox(box, "#191#Notice", ctx->popup_text, "OK");
 
     /* 點擊 OK (1)、視窗右上角 X (0) 或按下 Enter / Space 關閉彈窗 */

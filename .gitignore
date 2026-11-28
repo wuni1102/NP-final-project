@@ -5,3 +5,4 @@ client.exe
 server.exe
 *.o
 *.a
+ref

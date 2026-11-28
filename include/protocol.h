@@ -48,6 +48,7 @@ typedef enum {
     C2S_SELECT_LEVEL        = 0x0106,
     C2S_INPUT_STATE         = 0x0107,
     C2S_EXIT_LEVEL          = 0x0108,
+    C2S_LEAVE_ROOM          = 0x0109,
 
     /* Server -> Client (0x02xx) */
     S2C_LOGIN_OK            = 0x0201,
@@ -169,6 +170,10 @@ typedef struct {
     uint8_t mech_type;                       /* 機關類型 (計數板/移動平台/風扇/鬼魂等) */
     int16_t x;
     int16_t y;
+    int16_t w;                               /* 碰撞箱與繪製寬度，取自 MechanismInitDef */
+    int16_t h;                               /* 碰撞箱與繪製高度，取自 MechanismInitDef */
+    uint8_t required_players;                /* 啟動門檻；255 表示全員 */
+    uint8_t active_players;                  /* 目前滿足互動的人數 */
     int16_t value;                           /* 動態數值 (剩餘人數、風扇開關、鬼魂朝向等) */
 } MechanismNetState;
 

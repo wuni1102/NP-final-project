@@ -34,6 +34,7 @@ extern "C" {
 
 #define MAX_STATIC_PLATFORMS    20
 #define MAX_INIT_MECHANISMS     MAX_MECHANISMS  /* 與 protocol.h 保持一致 (16) */
+#define MAX_LOBBY_PLATFORMS     10
 
 /* =========================================================================
  * 2. 動態機關類型列舉 (對應 protocol.h -> MechanismNetState.mech_type)
@@ -58,6 +59,8 @@ typedef struct {
     int16_t y;
     int16_t w;
     int16_t h;
+    uint8_t required_players;  /* 靜態平台互動所需玩家數；0 表示無限制 */
+    uint8_t required_stack;    /* 靜態平台需疊幾層玩家才能站上；0 表示無限制 */
 } MapRect;
 
 typedef struct {
@@ -71,7 +74,10 @@ typedef struct {
     int16_t max_bound;      /* 移動範圍上限 (X 或 Y) */
     int16_t speed;          /* 移動速度 (px/sec) */
     int16_t init_value;     /* 初始數值 (如計數板門檻人數、鬼魂方向等) */
+    uint8_t required_players; /* 啟動機關所需玩家數；0 為無限制，255 為全員 */
 } MechanismInitDef;
+
+#define MECH_REQUIRE_ALL_PLAYERS 255
 
 typedef struct {
     uint8_t          level_id;
@@ -98,6 +104,33 @@ typedef struct {
     MechanismInitDef mechanisms[MAX_INIT_MECHANISMS];
 } LevelMapData;
 
+typedef struct {
+    int16_t          spawn_x;
+    int16_t          spawn_y;
+    int16_t          spawn_spacing_x;
+    int16_t          move_speed;
+    int16_t          jump_velocity;
+    int16_t          gravity;
+    MapRect          floor;
+    uint8_t          platform_count;
+    MapRect          platforms[MAX_LOBBY_PLATFORMS];
+} LobbyMapData;
+
+static const LobbyMapData LOBBY_MAP = {
+    .spawn_x          = 170,
+    .spawn_y          = 604,
+    .spawn_spacing_x  = 170,
+    .move_speed       = 240,
+    .jump_velocity    = -460,
+    .gravity          = 980,
+    .floor            = { 0, 640, 1280, 80, 0, 0 },
+    .platform_count   = 2,
+    .platforms = {
+        { 140, 520, 260, 18, 0, 0 },
+        { 880, 500, 260, 18, 0, 0 }
+    }
+};
+
 /* =========================================================================
  * 4. 6 大關卡完整配置資料 (1280 x 720)
  * ========================================================================= */
@@ -110,34 +143,33 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         .level_id         = 1,
         .level_name       = "LEVEL 1: COUNT & SWEEP",
         .spawn_x          = 100,
-        .spawn_y          = 460,
+        .spawn_y          = 680 - PLAYER_HEIGHT,
         .spawn_spacing_x  = 36,
         .key_x            = 860,
-        .key_y            = 440,
+        .key_y            = 380,
         .door_x           = 1080,
         .door_y           = 136,
         .door_starts_open = 0,
-        .platform_count   = 8,
+        .platform_count   = 7,
         .platforms = {
-            { 0,    0,    1280, 24  }, /* 頂部天花板 */
-            { 0,    680,  1280, 40  }, /* 底部地板 */
-            { 0,    0,    24,   720 }, /* 左牆 */
-            { 1256, 0,    24,   720 }, /* 右牆 */
-            { 24,   500,  580,  24  }, /* 左側主平台 */
-            { 340,  200,  24,   300 }, /* 中央垂直隔牆 */
-            { 340,  200,  916,  24  }, /* 上層通往大門長平台 */
-            { 820,  520,  220,  24  }  /* 右側鑰匙平台 */
+            { 0,    0,    1280, 24,  0, 0 }, /* 頂部天花板 */
+            { 0,    680,  1280, 40,  0, 0 }, /* 底部地板 */
+            { 0,    0,    24,   720, 0, 0 }, /* 左牆 */
+            { 1256, 0,    24,   720, 0, 0 }, /* 右牆 */
+            { 24,   400,  580,  24,  0, 0 }, /* 中層主平台 */
+            { 340,  200,  916,  24,  0, 0 }, /* 上層通往大門長平台 */
+            { 820,  420,  220,  24,  0, 0 }  /* 右側鑰匙平台 */
         },
         .mechanism_count  = 4,
         .mechanisms = {
             /* ID 0: 左側計數板 (需 2 人站立啟動) */
-            { 0, MECH_COUNT_PLATFORM,  80,  476, 160, 20, 320, 476, 80,  2 },
+            { 0, MECH_COUNT_PLATFORM,  80,  476, 160, 20, 320, 476, 80,  2, 2 },
             /* ID 1: 中央計數板 (需半數/3人站立升降躲避掃蕩桿) */
-            { 1, MECH_COUNT_PLATFORM,  620, 500, 180, 20, 380, 560, 90,  3 },
+            { 1, MECH_COUNT_PLATFORM,  620, 500, 180, 20, 380, 560, 90,  3, 3 },
             /* ID 2: 右側上下接駁升降板 */
-            { 2, MECH_MOVING_PLATFORM, 1080,580, 140, 20, 224, 620, 120, 1 },
+            { 2, MECH_MOVING_PLATFORM, 1080,580, 140, 20, 400, 680-PLAYER_HEIGHT, 120, 1, 0 },
             /* ID 3: 中央水平來回掃蕩障礙桿 */
-            { 3, MECH_SWEEPING_BAR,    380, 460, 24,  40, 380, 780, 160, 1 }
+            { 3, MECH_SWEEPING_BAR,    340, 230, 24, 200, 380, 900, 160, 1 }
         }
     },
 
@@ -233,7 +265,7 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
             { 820,  680,  460,  40  }, /* 右半部地板 (中間留深坑增加難度) */
             { 0,    0,    24,   720 },
             { 1256, 0,    24,   720 },
-            { 760,  620,  100,  60  }  /* 中央疊羅漢小高台 */
+            { 760,  620,  100,  60,  0, 2 }  /* 中央疊羅漢小高台：需疊 2 人 */
         },
         .mechanism_count  = 2,
         .mechanisms = {
@@ -274,8 +306,8 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         .mechanism_count  = 2,
         .mechanisms = {
             /* 左右兩側輔助升降平台 */
-            { 0, MECH_MOVING_PLATFORM, 60,   240, 120, 20, 220, 520, 90, 1 },
-            { 1, MECH_MOVING_PLATFORM, 1080, 420, 120, 20, 240, 620, 90, -1 }
+            { 0, MECH_MOVING_PLATFORM, 60,   240, 120, 20, 220, 520, 90, 1, 0 },
+            { 1, MECH_MOVING_PLATFORM, 1080, 420, 120, 20, 240, 620, 90, -1, 0 }
         }
     },
 
@@ -292,19 +324,16 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         .key_x            = 1120,
         .key_y            = 260,
         .door_x           = 1120,
-        .door_y           = 556,
+        .door_y           = 456,
         .door_starts_open = 0,
-        .platform_count   = 9,
+        .platform_count   = 6,
         .platforms = {
             { 0,    0,    1280, 24  },
-            { 0,    680,  1280, 40  },
+            { 0,    680,  300, 40  },
             { 0,    0,    24,   720 },
             { 1256, 0,    24,   720 },
-            { 260,  560,  160,  24  }, /* 階梯 1 */
-            { 480,  440,  160,  24  }, /* 階梯 2 */
-            { 700,  320,  160,  24  }, /* 階梯 3 */
-            { 980,  320,  240,  24  }, /* 右上鑰匙高台 */
-            { 1040, 620,  216,  24  }  /* 右下終點大門台 */
+            { 980,  320,  276,  24  }, /* 右上鑰匙高台 */
+            { 1040, 520,  216,  24  }  /* 右下終點大門台 */
         },
         .mechanism_count  = 0,
         .mechanisms       = { {0} }

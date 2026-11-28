@@ -50,6 +50,7 @@ bool net_send_start_game(ClientContext *ctx);
 bool net_send_select_level(ClientContext *ctx, uint8_t level_id);
 bool net_send_input_state(ClientContext *ctx, const PktInputState *input);
 bool net_send_exit_level(ClientContext *ctx);
+bool net_leave_room(ClientContext *ctx);
 
 #ifdef __cplusplus
 }
