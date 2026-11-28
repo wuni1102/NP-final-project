@@ -1,0 +1,482 @@
+/**
+ * @file game_render.c
+ * @brief Client 端遊戲內輸入採集、Tab 短語輪盤、Mouse Ping 與 60 FPS 2D 渲染實作 (Step 4)
+ */
+
+#include "game_render.h"
+#include "client_net.h"
+#include "maps.h"
+
+#include "raylib.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+
+/* =========================================================================
+ * 內部渲染與輪盤互動狀態 (僅供 Main Thread 使用)
+ * ========================================================================= */
+typedef struct {
+    bool    wheel_open;
+    int     wheel_hovered_id;     /* 目前游標懸停的選項 (1~6，0 表示無) */
+    uint8_t pending_chat_id;
+    bool    pending_ping_active;
+    int16_t pending_ping_x;
+    int16_t pending_ping_y;
+    float   anim_time;
+} InGameLocalState;
+
+static InGameLocalState g_game = { 0 };
+
+/* 關卡內暖色系配色 */
+static const Color COL_GAME_BG      = { 255, 250, 238, 255 };
+static const Color COL_PLAT_FILL    = { 235, 178, 92,  255 };
+static const Color COL_PLAT_BORDER  = { 155, 102, 42,  255 };
+static const Color COL_TEXT_INK     = { 65,  52,  42,  255 };
+
+void game_render_init(void) {
+    memset(&g_game, 0, sizeof(g_game));
+}
+
+/* =========================================================================
+ * 1. 輸入採集與本機預測過濾 (update_ingame_input)
+ * ========================================================================= */
+void update_ingame_input(ClientContext *ctx) {
+    if (!ctx) return;
+
+    g_game.anim_time += GetFrameTime();
+
+    /* 若全域彈窗開啟中，暫停採集遊戲操作並送出空輸入 */
+    if (ctx->popup_visible) {
+        g_game.wheel_open = false;
+        PktInputState empty_in;
+        memset(&empty_in, 0, sizeof(empty_in));
+        net_send_input_state(ctx, &empty_in);
+        return;
+    }
+
+    /* ESC 退出目前關卡返回選關畫面 (0x0108) */
+    if (IsKeyPressed(KEY_ESCAPE)) {
+        net_send_exit_level(ctx);
+        return;
+    }
+
+    /* Tab 快捷短語輪盤：按住開啟，放開時若游標停在某選項上則自動選取 */
+    bool tab_down = IsKeyDown(KEY_TAB);
+    if (g_game.wheel_open && !tab_down && g_game.wheel_hovered_id >= 1 && g_game.wheel_hovered_id <= 6) {
+        g_game.pending_chat_id = (uint8_t)g_game.wheel_hovered_id;
+    }
+    g_game.wheel_open = tab_down;
+    if (!g_game.wheel_open) {
+        g_game.wheel_hovered_id = 0;
+    }
+
+    /* 數字鍵 1~6 快速觸發 */
+    for (int k = 1; k <= 6; k++) {
+        if (IsKeyPressed(KEY_ONE + (k - 1)) || IsKeyPressed(KEY_KP_1 + (k - 1))) {
+            g_game.pending_chat_id = (uint8_t)k;
+            g_game.wheel_open = false;
+        }
+    }
+
+    /* 滑鼠右鍵 Mouse Ping (記錄世界座標並標記本幀一次性觸發) */
+    if (IsMouseButtonPressed(MOUSE_BUTTON_RIGHT)) {
+        Vector2 mpos = GetMousePosition();
+        if (mpos.x >= 0 && mpos.x <= WORLD_WIDTH && mpos.y >= 0 && mpos.y <= WORLD_HEIGHT) {
+            g_game.pending_ping_active = true;
+            g_game.pending_ping_x      = (int16_t)mpos.x;
+            g_game.pending_ping_y      = (int16_t)mpos.y;
+        }
+    }
+
+    /* 採集移動與跳躍按鍵遮罩 */
+    uint8_t key_mask = 0;
+    if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT))  key_mask |= INPUT_KEY_LEFT;
+    if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) key_mask |= INPUT_KEY_RIGHT;
+    if (IsKeyDown(KEY_W) || IsKeyDown(KEY_SPACE) || IsKeyDown(KEY_UP)) {
+        key_mask |= INPUT_KEY_JUMP;
+    }
+    if (IsKeyDown(KEY_S) || IsKeyDown(KEY_DOWN))  key_mask |= INPUT_KEY_DOWN;
+
+    /* Client-Side Stateful 過濾：被踩壓扁或鬼魂凍結時強制清除跳躍 bit */
+    if (ctx->my_player_id < MAX_PLAYERS_PER_ROOM) {
+        RenderPlayer *me = &ctx->render_players[ctx->my_player_id];
+        if (me->active && ((me->state_flags & PSTATE_SQUASHED) || (me->state_flags & PSTATE_FROZEN))) {
+            key_mask &= (uint8_t)(~INPUT_KEY_JUMP);
+        }
+
+        /* 本地端立即顯示自己發出的快捷短語氣泡 (避免等待 Server 回傳造成無反應) */
+        if (g_game.pending_chat_id >= 1 && g_game.pending_chat_id <= QUICK_CHAT_COUNT) {
+            me->chat_id    = g_game.pending_chat_id;
+            me->chat_timer = CHAT_DISPLAY_DURATION;
+        }
+    }
+
+    /* 打包並發送 C2S_INPUT_STATE (0x0107) */
+    PktInputState pkt;
+    memset(&pkt, 0, sizeof(pkt));
+    pkt.key_mask      = key_mask;
+    pkt.quick_chat_id = g_game.pending_chat_id;
+    pkt.ping_active   = g_game.pending_ping_active ? 1 : 0;
+    pkt.ping_x        = g_game.pending_ping_x;
+    pkt.ping_y        = g_game.pending_ping_y;
+
+    net_send_input_state(ctx, &pkt);
+
+    /* 一次性事件送出後立即歸零，避免下一幀重複廣播 */
+    g_game.pending_chat_id     = 0;
+    g_game.pending_ping_active = false;
+}
+
+/* =========================================================================
+ * 內部繪圖輔助：繪製 8 種動態機關 (對應 maps.h -> MechanismType)
+ * ========================================================================= */
+static void draw_mechanism(const MechanismNetState *m) {
+    switch (m->mech_type) {
+        case MECH_COUNT_PLATFORM: {
+            /* 1. 計數升降平台：顯示尚需站上去的玩家數量 */
+            Rectangle box = { (float)m->x, (float)m->y, 140.0f, 24.0f };
+            bool done = (m->value <= 0);
+            DrawRectangleRounded(box, 0.2f, 6, done ? (Color){ 110, 210, 120, 255 } : (Color){ 245, 115, 95, 255 });
+            DrawRectangleRoundedLinesEx(box, 0.2f, 6, 2.5f, COL_TEXT_INK);
+
+            char num_txt[16];
+            snprintf(num_txt, sizeof(num_txt), "%d", m->value > 0 ? m->value : 0);
+            int tw = MeasureText(num_txt, 18);
+            DrawText(num_txt, (int)(box.x + (box.width - tw) * 0.5f), (int)(box.y + 3), 18, WHITE);
+            break;
+        }
+        case MECH_MOVING_PLATFORM: {
+            /* 2. 移動平台 */
+            Rectangle plat = { (float)m->x, (float)m->y, 120.0f, 20.0f };
+            DrawRectangleRounded(plat, 0.3f, 6, (Color){ 95, 175, 230, 255 });
+            DrawRectangleRoundedLinesEx(plat, 0.3f, 6, 2.0f, (Color){ 45, 105, 155, 255 });
+            break;
+        }
+        case MECH_SWEEPING_BAR: {
+            /* 3. 掃蕩桿 */
+            Rectangle bar = { (float)m->x, (float)m->y, 24.0f, 40.0f };
+            DrawRectangleRec(bar, (Color){ 225, 65, 65, 255 });
+            DrawRectangleLinesEx(bar, 2.0f, COL_TEXT_INK);
+            break;
+        }
+        case MECH_SYNC_BUTTON: {
+            /* 4. 時間同步按鈕 (value != 0 表示已踩下綠燈，否則紅燈) */
+            bool pressed = (m->value != 0);
+            DrawRectangle(m->x - 2, m->y + 8, 36, 8, (Color){ 110, 110, 115, 255 });
+            DrawRectangle(
+                m->x + 2,
+                pressed ? (m->y + 4) : (m->y - 2),
+                28,
+                pressed ? 4 : 10,
+                pressed ? (Color){ 60, 205, 95, 255 } : (Color){ 235, 70, 70, 255 }
+            );
+            break;
+        }
+        case MECH_GHOST: {
+            /* 5. 視線鬼魂 (低 8 bits = 朝向 0:上 1:下 2:左 3:右，bit 8 = 是否凍結) */
+            int dir     = (m->value & 0xFF);
+            bool frozen = (((m->value >> 8) & 1) != 0);
+            float cx = (float)m->x + 20.0f;
+            float cy = (float)m->y + 20.0f;
+
+            Color body = frozen ? (Color){ 165, 215, 245, 210 } : (Color){ 245, 245, 255, 235 };
+            DrawCircle((int)cx, (int)cy, 20.0f, body);
+            DrawRectangle((int)(cx - 20), (int)cy, 40, 18, body);
+            DrawCircleLines((int)cx, (int)cy, 20.0f, (Color){ 120, 130, 160, 255 });
+
+            /* 鬼魂眼睛 */
+            DrawCircle((int)(cx - 7), (int)(cy - 4), 3.0f, COL_TEXT_INK);
+            DrawCircle((int)(cx + 7), (int)(cy - 4), 3.0f, COL_TEXT_INK);
+
+            /* 頭頂視線方向箭頭提示 */
+            const char *arrow = (dir == 0) ? "^" : (dir == 1) ? "v" : (dir == 2) ? "<-" : "->";
+            DrawText(arrow, (int)(cx - 8), (int)(cy - 42), 18, frozen ? BLUE : RED);
+            if (frozen) {
+                DrawRectangleLines((int)(cx - 24), (int)(cy - 24), 48, 46, (Color){ 80, 185, 255, 255 });
+            }
+            break;
+        }
+        case MECH_GOAL_PIPE: {
+            /* 6. 鬼魂目標綠色水管 */
+            Rectangle tube = { (float)m->x + 4.0f, (float)m->y + 12.0f, 40.0f, 44.0f };
+            Rectangle rim  = { (float)m->x, (float)m->y, 48.0f, 14.0f };
+            DrawRectangleRec(tube, (Color){ 55, 185, 85, 255 });
+            DrawRectangleLinesEx(tube, 2.0f, (Color){ 28, 110, 45, 255 });
+            DrawRectangleRec(rim, (Color){ 75, 210, 105, 255 });
+            DrawRectangleLinesEx(rim, 2.0f, (Color){ 28, 110, 45, 255 });
+            break;
+        }
+        case MECH_FAN: {
+            /* 7. 吹風電風扇與氣流粒子 */
+            Rectangle fan = { (float)m->x, (float)m->y, 48.0f, 64.0f };
+            DrawRectangleRec(fan, (Color){ 95, 110, 125, 255 });
+            DrawRectangleLinesEx(fan, 2.0f, COL_TEXT_INK);
+
+            /* 吹拂氣流線條動畫 (value < 0 向左吹，否則向右吹) */
+            float dir_sign = (m->value < 0) ? -1.0f : 1.0f;
+            float range = 180.0f;
+            for (int p = 0; p < 4; p++) {
+                float phase = fmodf(g_game.anim_time * 160.0f + p * (range / 4.0f), range);
+                float px = (dir_sign < 0) ? ((float)m->x - phase) : ((float)m->x + 48.0f + phase);
+                float py = (float)m->y + 12.0f + p * 13.0f;
+                DrawLineEx((Vector2){ px, py }, (Vector2){ px + dir_sign * 16.0f, py }, 2.0f, (Color){ 130, 215, 255, 200 });
+            }
+            break;
+        }
+        case MECH_SPRING: {
+            /* 8. 彈簧床 */
+            Rectangle pad = { (float)m->x, (float)m->y, 36.0f, 24.0f };
+            DrawRectangleRec(pad, (Color){ 245, 155, 45, 255 });
+            DrawRectangleLinesEx(pad, 2.0f, COL_TEXT_INK);
+            break;
+        }
+        default:
+            break;
+    }
+}
+
+/* =========================================================================
+ * 內部繪圖輔助：繪製鑰匙與終點大門 (讀取 ctx->current_snap)
+ * ========================================================================= */
+static void draw_key_and_door(const LevelMapData *map, const ClientContext *ctx) {
+    const PktStateSync *snap = &ctx->current_snap;
+
+    /* 1. 終點大門 */
+    Rectangle door = { (float)map->door_x, (float)map->door_y, (float)DOOR_WIDTH, (float)DOOR_HEIGHT };
+    if (snap->door_open) {
+        DrawRectangleRounded(door, 0.15f, 6, (Color){ 65, 55, 50, 255 });
+        DrawRectangleRoundedLinesEx(door, 0.15f, 6, 3.0f, (Color){ 245, 195, 45, 255 });
+        DrawText("OPEN", (int)(door.x + 5), (int)(door.y - 20), 14, (Color){ 46, 155, 85, 255 });
+    } else {
+        DrawRectangleRounded(door, 0.15f, 6, (Color){ 195, 135, 75, 255 });
+        DrawRectangleRoundedLinesEx(door, 0.15f, 6, 3.0f, COL_TEXT_INK);
+        DrawCircle((int)(door.x + door.width * 0.5f), (int)(door.y + door.height * 0.52f), 5.0f, COL_TEXT_INK);
+    }
+
+    /* 2. 鑰匙 (座標 < -50 表示本關無鑰匙) */
+    int16_t kx_val = (snap->server_tick > 0) ? snap->key_x : map->key_x;
+    int16_t ky_val = (snap->server_tick > 0) ? snap->key_y : map->key_y;
+
+    if (kx_val > -50) {
+        float kx = (float)kx_val;
+        float ky = (float)ky_val;
+        Color gold = { 255, 205, 35, 255 };
+        DrawCircle((int)(kx + 8), (int)(ky + 8), 7.0f, gold);
+        DrawCircle((int)(kx + 8), (int)(ky + 8), 3.0f, COL_GAME_BG);
+        DrawRectangle((int)(kx + 13), (int)(ky + 6), 12, 4, gold);
+        DrawRectangle((int)(kx + 20), (int)(ky + 10), 3, 4, gold);
+        DrawRectangle((int)(kx + 24), (int)(ky + 10), 3, 4, gold);
+    }
+}
+
+/* =========================================================================
+ * 內部繪圖輔助：繪製單一玩家貓咪、氣泡與 Ping 波紋
+ * ========================================================================= */
+static void draw_player_cat(const ClientContext *ctx, int idx) {
+    const RenderPlayer *rp = &ctx->render_players[idx];
+    if (!rp->active) return;
+
+    Color body_col = PLAYER_CAT_COLORS[idx % MAX_PLAYERS_PER_ROOM];
+    bool squashed  = ((rp->state_flags & PSTATE_SQUASHED) != 0);
+    bool frozen    = ((rp->state_flags & PSTATE_FROZEN)   != 0);
+
+    float w = (float)PLAYER_WIDTH;
+    float h = squashed ? (PLAYER_HEIGHT * 0.55f) : (float)PLAYER_HEIGHT;
+    float x = rp->render_x;
+    float y = rp->render_y + ((float)PLAYER_HEIGHT - h);
+
+    /* 貓耳 */
+    float ear_h = squashed ? 5.0f : 9.0f;
+    DrawTriangle(
+        (Vector2){ x + 2.0f,  y + 4.0f },
+        (Vector2){ x + 11.0f, y + 4.0f },
+        (Vector2){ x + 5.0f,  y - ear_h },
+        body_col
+    );
+    DrawTriangle(
+        (Vector2){ x + w - 11.0f, y + 4.0f },
+        (Vector2){ x + w - 2.0f,  y + 4.0f },
+        (Vector2){ x + w - 5.0f,  y - ear_h },
+        body_col
+    );
+
+    /* 身體方塊 */
+    Rectangle body = { x, y, w, h };
+    DrawRectangleRounded(body, 0.25f, 6, body_col);
+    DrawRectangleRoundedLinesEx(body, 0.25f, 6, 2.0f, COL_TEXT_INK);
+
+    /* 依 facing 朝向繪製眼睛 */
+    float eye_offset = (rp->facing >= 0) ? 4.0f : -4.0f;
+    float eye_y      = y + h * 0.38f;
+    DrawCircle((int)(x + w * 0.35f + eye_offset), (int)eye_y, 2.5f, COL_TEXT_INK);
+    DrawCircle((int)(x + w * 0.65f + eye_offset), (int)eye_y, 2.5f, COL_TEXT_INK);
+
+    /* 鬼魂凍結冰霜外框 */
+    if (frozen) {
+        DrawRectangleLinesEx((Rectangle){ x - 3, y - 3, w + 6, h + 6 }, 2.5f, (Color){ 70, 185, 255, 255 });
+    }
+
+    /* 頭頂暱稱標籤 */
+    const char *nick = "Cat";
+    for (int m = 0; m < ctx->local_room_info.member_count; m++) {
+        if (ctx->local_room_info.members[m].player_id == idx) {
+            nick = ctx->local_room_info.members[m].nickname;
+            break;
+        }
+    }
+    int nw = MeasureText(nick, 14);
+    DrawText(nick, (int)(x + (w - nw) * 0.5f), (int)(y - ear_h - 18.0f), 14, COL_TEXT_INK);
+
+    /* 頭頂快捷短語氣泡 (對應 RenderPlayer.chat_id) */
+    if (rp->chat_timer > 0.0f && rp->chat_id >= 1 && rp->chat_id <= 6) {
+        const char *msg = QUICK_CHAT_TEXTS[rp->chat_id];
+        int bw = MeasureText(msg, 16) + 18;
+        int bh = 28;
+        float bx = x + w * 0.5f - bw * 0.5f;
+        float by = y - ear_h - 52.0f;
+
+        DrawRectangleRounded((Rectangle){ bx, by, (float)bw, (float)bh }, 0.35f, 6, WHITE);
+        DrawRectangleRoundedLinesEx((Rectangle){ bx, by, (float)bw, (float)bh }, 0.35f, 6, 2.0f, body_col);
+        DrawText(msg, (int)(bx + 9), (int)(by + 6), 16, COL_TEXT_INK);
+    }
+
+    /* Mouse Ping 擴散波紋特效 */
+    if (rp->ping_timer > 0.0f) {
+        float progress = 1.0f - (rp->ping_timer / PING_DISPLAY_DURATION);
+        if (progress < 0.0f) progress = 0.0f;
+        if (progress > 1.0f) progress = 1.0f;
+        float radius   = 12.0f + progress * 46.0f;
+        uint8_t alpha  = (uint8_t)((1.0f - progress) * 230.0f);
+        Color ring_col = { body_col.r, body_col.g, body_col.b, alpha };
+
+        DrawCircleLines((int)rp->ping_x, (int)rp->ping_y, radius, ring_col);
+        DrawCircleLines((int)rp->ping_x, (int)rp->ping_y, radius * 0.65f, ring_col);
+        DrawCircle((int)rp->ping_x, (int)rp->ping_y, 5.0f, ring_col);
+    }
+}
+
+/* =========================================================================
+ * 內部繪圖輔助：Tab 六方位快捷短語輪盤
+ * ========================================================================= */
+static void draw_quick_chat_wheel(void) {
+    if (!g_game.wheel_open) return;
+
+    float cx = WORLD_WIDTH * 0.5f;
+    float cy = WORLD_HEIGHT * 0.5f;
+    float r_outer = 195.0f;
+    float r_inner = 55.0f;
+
+    DrawCircle((int)cx, (int)cy, r_outer + 8.0f, (Color){ 40, 35, 30, 175 });
+    DrawCircleLines((int)cx, (int)cy, r_outer + 8.0f, WHITE);
+
+    Vector2 mpos = GetMousePosition();
+    float dx = mpos.x - cx;
+    float dy = mpos.y - cy;
+    float dist = sqrtf(dx * dx + dy * dy);
+
+    int hovered_sector = -1;
+    if (dist >= r_inner && dist <= r_outer + 30.0f) {
+        float ang = atan2f(dy, dx);
+        if (ang < 0) ang += 2.0f * PI;
+        hovered_sector = (int)(ang / (2.0f * PI / 6.0f)) % 6;
+    }
+
+    g_game.wheel_hovered_id = (hovered_sector >= 0) ? (hovered_sector + 1) : 0;
+
+    for (int i = 0; i < 6; i++) {
+        float a0 = i * (2.0f * PI / 6.0f);
+        float a1 = (i + 1) * (2.0f * PI / 6.0f);
+        float amid = (a0 + a1) * 0.5f;
+
+        float tx = cx + cosf(amid) * 125.0f;
+        float ty = cy + sinf(amid) * 125.0f;
+
+        bool is_hov = (hovered_sector == i);
+        Color pill_bg = is_hov ? (Color){ 242, 128, 48, 255 } : (Color){ 255, 250, 240, 240 };
+        Color txt_col = is_hov ? WHITE : COL_TEXT_INK;
+
+        char label[48];
+        snprintf(label, sizeof(label), "[%d] %s", i + 1, QUICK_CHAT_TEXTS[i + 1]);
+        int lw = MeasureText(label, 16);
+        Rectangle pill = { tx - lw * 0.5f - 10.0f, ty - 15.0f, (float)(lw + 20), 30.0f };
+
+        DrawRectangleRounded(pill, 0.4f, 6, pill_bg);
+        DrawText(label, (int)(pill.x + 10), (int)(pill.y + 7), 16, txt_col);
+
+        if (is_hov && IsMouseButtonPressed(MOUSE_BUTTON_LEFT)) {
+            g_game.pending_chat_id = (uint8_t)(i + 1);
+        }
+    }
+
+    DrawCircle((int)cx, (int)cy, r_inner - 6.0f, (Color){ 255, 248, 231, 255 });
+    const char *center_txt = "CHAT";
+    DrawText(center_txt, (int)(cx - MeasureText(center_txt, 18) * 0.5f), (int)(cy - 9), 18, COL_TEXT_INK);
+}
+
+/* =========================================================================
+ * 2. 2D 遊戲世界主繪製函式 (draw_ingame_world)
+ * ========================================================================= */
+void draw_ingame_world(ClientContext *ctx) {
+    ClearBackground(COL_GAME_BG);
+
+    uint8_t lvl_id = ctx->active_level_id;
+    if (lvl_id < 1 || lvl_id > TOTAL_LEVELS) lvl_id = 1;
+    const LevelMapData *map = &GAME_LEVELS[lvl_id - 1];
+    const PktStateSync *snap = &ctx->current_snap;
+
+    /* 1. 繪製靜態地形平台與牆壁 */
+    for (int i = 0; i < map->platform_count; i++) {
+        const MapRect *p = &map->platforms[i];
+        DrawRectangle(p->x, p->y, p->w, p->h, COL_PLAT_FILL);
+        DrawRectangleLines(p->x, p->y, p->w, p->h, COL_PLAT_BORDER);
+    }
+
+    /* 2. 繪製動態機關 (優先使用快照動態座標，若尚未收到快照則顯示初始位置) */
+    if (snap->mechanism_count > 0) {
+        for (int i = 0; i < snap->mechanism_count && i < MAX_MECHANISMS; i++) {
+            draw_mechanism(&snap->mechanisms[i]);
+        }
+    } else {
+        for (int i = 0; i < map->mechanism_count && i < MAX_INIT_MECHANISMS; i++) {
+            MechanismNetState init_m = {
+                .id        = map->mechanisms[i].id,
+                .mech_type = map->mechanisms[i].mech_type,
+                .x         = map->mechanisms[i].x,
+                .y         = map->mechanisms[i].y,
+                .value     = map->mechanisms[i].init_value
+            };
+            draw_mechanism(&init_m);
+        }
+    }
+
+    /* 3. 繪製鑰匙與終點大門 */
+    draw_key_and_door(map, ctx);
+
+    /* 4. 繪製所有在線玩家貓咪與特效 */
+    for (int i = 0; i < MAX_PLAYERS_PER_ROOM; i++) {
+        draw_player_cat(ctx, i);
+    }
+
+    /* 5. 頂部 HUD 資訊列 */
+    DrawRectangle(0, 0, WORLD_WIDTH, 38, (Color){ 65, 52, 42, 210 });
+    char hud_left[96];
+    snprintf(hud_left, sizeof(hud_left), "STAGE %u: %s", lvl_id, map->level_name);
+    DrawText(hud_left, 20, 9, 20, WHITE);
+
+    const char *hud_right = "[WASD/Arrows] Move & Jump   [TAB / 1-6] Quick Chat   [Right Click] Ping   [ESC] Exit";
+    DrawText(hud_right, WORLD_WIDTH - MeasureText(hud_right, 16) - 20, 11, 16, (Color){ 240, 225, 195, 255 });
+
+    /* 6. Tab 快捷短語輪盤 (若按住 Tab) */
+    draw_quick_chat_wheel();
+
+    /* 7. 通關結算橫幅 (LEVEL CLEAR!) */
+    if (ctx->clear_banner_timer > 0.0f) {
+        DrawRectangle(0, WORLD_HEIGHT / 2 - 70, WORLD_WIDTH, 140, (Color){ 242, 128, 48, 235 });
+        const char *clear_title = "LEVEL CLEAR!";
+        DrawText(clear_title, (WORLD_WIDTH - MeasureText(clear_title, 56)) / 2, WORLD_HEIGHT / 2 - 46, 56, WHITE);
+
+        char time_sub[64];
+        snprintf(time_sub, sizeof(time_sub), "Clear Time: %.2f sec", ctx->clear_time_ms / 1000.0f);
+        DrawText(time_sub, (WORLD_WIDTH - MeasureText(time_sub, 24)) / 2, WORLD_HEIGHT / 2 + 22, 24, (Color){ 255, 248, 220, 255 });
+    }
+}

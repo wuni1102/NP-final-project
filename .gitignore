@@ -1,0 +1,7 @@
+# 編譯產出的執行檔與目的檔
+client
+server
+client.exe
+server.exe
+*.o
+*.a
