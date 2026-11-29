@@ -36,6 +36,10 @@ extern "C" {
 #define MAX_INIT_MECHANISMS     MAX_MECHANISMS  /* 與 protocol.h 保持一致 (16) */
 #define MAX_LOBBY_PLATFORMS     10
 
+/* 關卡 2 (Time Sync) 可調倒數參數 (單位：毫秒) */
+#define LEVEL2_COUNTDOWN_MS     10000
+#define LEVEL2_MAX_SUM_ERROR_MS 600
+
 /* =========================================================================
  * 2. 動態機關類型列舉 (對應 protocol.h -> MechanismNetState.mech_type)
  * ========================================================================= */
@@ -196,15 +200,19 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
             { 1256, 0,    24,   720 },
             { 140,  440,  1000, 24  }  /* 中央懸空長平台 */
         },
-        .mechanism_count  = 6,
+        .mechanism_count  = 10,
         .mechanisms = {
-            /* 預設最多預置 6~10 個紅色按鈕位置 (Server 依實際人數啟用前 N 個) */
-            { 0, MECH_SYNC_BUTTON, 380, 424, 32, 16, 0, 0, 0, 0 },
-            { 1, MECH_SYNC_BUTTON, 620, 424, 32, 16, 0, 0, 0, 0 },
-            { 2, MECH_SYNC_BUTTON, 860, 424, 32, 16, 0, 0, 0, 0 },
-            { 3, MECH_SYNC_BUTTON, 380, 664, 32, 16, 0, 0, 0, 0 },
-            { 4, MECH_SYNC_BUTTON, 620, 664, 32, 16, 0, 0, 0, 0 },
-            { 5, MECH_SYNC_BUTTON, 860, 664, 32, 16, 0, 0, 0, 0 }
+            /* 預置 10 個紅色按鈕位置 (上層懸空平台 5 個、下層地板 5 個；Server 依實際人數 N 啟用前 N 個) */
+            { 0, MECH_SYNC_BUTTON, 220, 424, 32, 16, 0, 0, 0, 0, 0 },
+            { 1, MECH_SYNC_BUTTON, 410, 424, 32, 16, 0, 0, 0, 0, 0 },
+            { 2, MECH_SYNC_BUTTON, 600, 424, 32, 16, 0, 0, 0, 0, 0 },
+            { 3, MECH_SYNC_BUTTON, 790, 424, 32, 16, 0, 0, 0, 0, 0 },
+            { 4, MECH_SYNC_BUTTON, 980, 424, 32, 16, 0, 0, 0, 0, 0 },
+            { 5, MECH_SYNC_BUTTON, 220, 664, 32, 16, 0, 0, 0, 0, 0 },
+            { 6, MECH_SYNC_BUTTON, 410, 664, 32, 16, 0, 0, 0, 0, 0 },
+            { 7, MECH_SYNC_BUTTON, 600, 664, 32, 16, 0, 0, 0, 0, 0 },
+            { 8, MECH_SYNC_BUTTON, 790, 664, 32, 16, 0, 0, 0, 0, 0 },
+            { 9, MECH_SYNC_BUTTON, 980, 664, 32, 16, 0, 0, 0, 0, 0 }
         }
     },
 

@@ -3,10 +3,9 @@
 以 C、Raylib 與 TCP 通訊實作的多人合作平台遊戲專題。Client 已有登入、大廳、等待室、選關與遊戲畫面；目前預設以內嵌 Mock Server 模式執行。真實 TCP Client 協定程式已建立，但 Server 尚未實作。
 
 > **目前狀態**
-> - `make client` 可建置 Client。
-> - `include/client_net.h` 預設 `ENABLE_MOCK_SERVER` 為 `1`，可離線檢視 UI 及簡化版單人遊戲模擬。
-> - 專案尚無 `src/server_main.c`，因此 Makefile 的 `server` target 目前無法成功建置；Mock 模式不代表多人連線已完成。
-> - 尚無自動化測試或 `make test` target。手動測試方式見下方。
+> - `make client` 可建置 Client；`make server` 可建置無 Raylib 相依的純 C Authoritative Multi-Room Server（可於 headless Linux 編譯與執行）。
+> - `include/client_net.h` 預設 `ENABLE_MOCK_SERVER` 為 `1`，可離線檢視 UI 及簡化版單人遊戲模擬；設為 `0` 後可連接 `./server [port]` 進行真實多人連線。
+> - 尚待 Client 端對接項目（`S2C_ROOM_UPDATE` 同步 `my_player_id` 與關卡 2 倒數 UI）列於 [`todo.md`](todo.md)。
 
 ## 目錄與程式碼架構
 
@@ -21,6 +20,8 @@ NP-final-project/
 │   ├── game_render.h
 │   ├── maps.h
 │   ├── protocol.h
+│   ├── server_physics.h
+│   ├── server_state.h
 │   └── ui_menus.h
 ├── src/
 │   ├── client_net.c
@@ -28,6 +29,9 @@ NP-final-project/
 │   ├── game_render.c
 │   ├── main.c
 │   ├── protocol.c
+│   ├── server_main.c
+│   ├── server_physics.c
+│   ├── server_room.c
 │   └── ui_menus.c
 └── third_party/
     ├── raygui.h
@@ -42,6 +46,9 @@ NP-final-project/
 | [`src/client_net.c`](src/client_net.c) | Client 網路介面。Mock 模式提供本機房間與簡化物理；TCP 模式建立 socket、接收執行緒、封包分派與發送操作。 |
 | [`src/client_state.c`](src/client_state.c) | 管理 `ClientContext`、畫面轉換、Mutex 保護的網路共享資料、遊戲快照同步與玩家座標插值。 |
 | [`src/protocol.c`](src/protocol.c) | 封包框架、完整 TCP 讀寫及各類 Client/Server payload 的逐欄位序列化/反序列化。 |
+| [`src/server_main.c`](src/server_main.c) | Server 進入點；TCP Listen (`SO_REUSEADDR`/`TCP_NODELAY`/`SIGPIPE` 忽略)、Client Reader Thread 與大廳登入分派。 |
+| [`src/server_room.c`](src/server_room.c) | 無限多房生命週期管理、獨立 Room Thread (60 Hz `clock_nanosleep`) 與斷線強制關閉保護。 |
+| [`src/server_physics.c`](src/server_physics.c) | 60 Hz X/Y 分離 AABB 碰撞、水平互推、Parent-Child Stacking Tree 疊羅漢與 6 大關卡 `ILevelRules` 策略。 |
 | [`src/ui_menus.c`](src/ui_menus.c) | Raylib/raygui 登入、大廳、等待室、選關及全域提示視窗。 |
 | [`src/game_render.c`](src/game_render.c) | 遊戲輸入採集、快捷短語/Ping，以及地圖、玩家、機關、鑰匙、大門和 HUD 繪製。 |
 
@@ -52,13 +59,13 @@ NP-final-project/
 | [`include/client_net.h`](include/client_net.h) | Client 網路 API 與 `ENABLE_MOCK_SERVER` 開關。 |
 | [`include/client_state.h`](include/client_state.h) | 畫面狀態列舉、玩家渲染狀態、`SharedNetBuffer` 與 `ClientContext`。 |
 | [`include/protocol.h`](include/protocol.h) | Client/Server 共用封包代碼、限制、payload 結構及序列化 API。 |
-| [`include/maps.h`](include/maps.h) | 1280×720 世界尺寸、碰撞尺寸、大廳配置與 6 個關卡的平台/機關初始資料。 |
+| [`include/maps.h`](include/maps.h) | 1280×720 世界尺寸、碰撞尺寸、大廳配置、關卡 2 倒數參數與 6 個關卡的平台/機關初始資料。 |
+| [`include/server_physics.h`](include/server_physics.h) | Server 關卡策略模式介面 (`ILevelRules`) 與物理模擬 API。 |
+| [`include/server_state.h`](include/server_state.h) | Server 全域大廳狀態、雙層 ID (`conn_id`/`slot_id`)、房間狀態機與執行緒同步結構。 |
 | [`include/ui_menus.h`](include/ui_menus.h) | 選單模組介面。 |
 | [`include/game_render.h`](include/game_render.h) | 遊戲輸入及渲染模組介面。 |
 | [`third_party/raygui.h`](third_party/raygui.h) | 內嵌 raygui 4.0 單一標頭 UI 函式庫。 |
 | [`third_party/raylib/`](third_party/raylib/) | 內嵌 Raylib 5.5 原始碼；建置時產生靜態函式庫。 |
-
-Server 檔案目前尚未出現在 `src/`。Makefile 雖定義 `server` target，但它引用尚不存在的 `src/server_main.c`；請先完成 Server 再使用該 target。
 
 ## 環境建置
 
@@ -92,9 +99,17 @@ make client
 | `make` 或 `make all` | 建置 Raylib 靜態庫與 Client。 |
 | `make clean` | 移除 `client`/`server` 執行檔。 |
 | `make clean-all` | 執行 `clean`，並呼叫 Raylib 的 clean。 |
-| `make server` | **目前不可用**：缺少 `src/server_main.c`。 |
+| `make server` | 建置純 C Authoritative Multi-Room Server（不依賴 Raylib）。 |
 
 ## 執行與手動測試
+
+### 啟動 Authoritative Server（Headless Linux 可直接執行）
+
+```bash
+make server
+./server        # 預設監聽 Port 8888
+./server 9000   # 或透過命令列參數指定 Port
+```
 
 ### 離線 Mock 模式（目前預設）
 
@@ -165,7 +180,27 @@ make client
 | Server → Client | `S2C_STATE_SYNC` | 伺服器 tick、玩家狀態、鑰匙/大門與機關快照。 |
 | Server → Client | `S2C_LEVEL_CLEAR`, `S2C_ROOM_FORCE_CLOSED` | 通關結果與房間強制關閉通知。 |
 
-遊戲狀態設計為由 Server 廣播權威快照、Client 負責輸入及渲染；但該 Server 行為目前仍待實作。各訊息 payload 欄位以 [`include/protocol.h`](include/protocol.h) 的結構與 [`src/protocol.c`](src/protocol.c) 的序列化順序為準。
+遊戲狀態由 Server 的獨立 Room Thread 以 60 Hz 步進並廣播權威快照、Client 負責輸入及渲染。各訊息 payload 欄位以 [`include/protocol.h`](include/protocol.h) 的結構與 [`src/protocol.c`](src/protocol.c) 的序列化順序為準。
+
+### Multi-Room `slot_id` 分配規範
+
+Server 採用雙層 ID 生命週期解耦，支援無限多房並行（單房最多 10 人）：
+
+1. **大廳層級 (`conn_id`)**：Client 送出 `C2S_JOIN_LOBBY` 且暱稱非空白、未與在線玩家重複時，Server 配發全域唯一 `conn_id`，將狀態設為 `CLIENT_STATE_LOBBY`，回傳 `S2C_LOGIN_OK`（`my_player_id` 為佔位值 `0`，此時尚未進入房間）並立即下發 `S2C_ROOM_LIST`。
+2. **房間層級 (`slot_id`: `0 ~ 9`)**：當玩家 `C2S_CREATE_ROOM` 或 `C2S_JOIN_ROOM` 時，從該房間獨立的 `0 ~ 9` 槽位池配發**最小可用槽位**作為該成員於房內的 `player_id`（同時對應 Client 端 `PLAYER_CAT_COLORS` 貓咪顏色），並廣播 `S2C_ROOM_UPDATE` 給全房成員。
+3. **房間狀態機與房主權限**：`host_slot`（`S2C_ROOM_UPDATE.host_id`）專屬 `C2S_START_GAME`、`C2S_SELECT_LEVEL`、`C2S_EXIT_LEVEL` 權限；若房內任一成員 Socket 斷線或發生協定錯誤，立即向其餘成員發送 `S2C_ROOM_FORCE_CLOSED`、保留其餘成員 TCP 連線退回大廳並推播更新後的 `S2C_ROOM_LIST`。
+
+### 關卡 2 `MechanismNetState` 倒數編碼 API
+
+關卡 2（Time Sync）的可調整參數定義於 [`include/maps.h`](include/maps.h)：
+- `LEVEL2_COUNTDOWN_MS`（暫定 `10000`）：按鈕初始倒數毫秒數。
+- `LEVEL2_MAX_SUM_ERROR_MS`（暫定 `600`）：全員按鈕剩餘毫秒總和通過門檻。
+- 地圖共預置 10 個 `MECH_SYNC_BUTTON`（上層平台 5 個、下層地板 5 個），開局依房內人數 $N$ 啟用前 $N$ 個（`mechanism_count = N`）。
+
+`S2C_STATE_SYNC` 中各 `MECH_SYNC_BUTTON` 欄位定義如下：
+- `MechanismNetState.value >= 0`：按鈕尚未踩下（紅燈倒數中），數值為剩餘毫秒數（由 `LEVEL2_COUNTDOWN_MS` 遞減至 `0`）。
+- `MechanismNetState.value < 0`：玩家踩下按鈕瞬間鎖定剩餘時間並轉綠燈，編碼為 `-(locked_remaining_ms + 1)`（例如剩 `250 ms` 踩下則 `value = -251`；壓在 `0 ms` 則 `value = -1`）。
+- `MechanismNetState.active_players`：本輪挑戰狀態（`0` = 倒數進行中、`1` = 挑戰成功已開門、`2` = 挑戰失敗，維持 1.0 秒提示後重置回 `LEVEL2_COUNTDOWN_MS`）。
 
 ## 地圖與關卡參數
 

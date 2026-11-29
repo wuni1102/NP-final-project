@@ -17,7 +17,7 @@ ifeq ($(OS),Windows_NT)
 endif
 
 CLIENT_SRCS = src/main.c src/protocol.c src/client_state.c src/client_net.c src/ui_menus.c src/game_render.c
-SERVER_SRCS = src/server_main.c src/protocol.c
+SERVER_SRCS = src/server_main.c src/server_room.c src/server_physics.c src/protocol.c
 
 .PHONY: all client server clean clean-all
 
@@ -30,7 +30,7 @@ client: $(CLIENT_SRCS) $(RAYLIB_LIB)
 	$(CC) $(CFLAGS) $(CLIENT_SRCS) $(RAYLIB_LIB) -o $@ $(LDFLAGS)
 
 server: $(SERVER_SRCS)
-	$(CC) $(CFLAGS) $(SERVER_SRCS) -o $@ -lpthread
+	$(CC) $(CFLAGS) $(SERVER_SRCS) -o $@ -lpthread -lm
 
 clean:
 	rm -f client server client.exe server.exe

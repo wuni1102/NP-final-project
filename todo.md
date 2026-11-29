@@ -15,13 +15,18 @@
 
 ### P0：完成 Server 與真實連線
 
-- [ ] 實作 `src/server_main.c`：TCP 監聽、接受多個 Client、連線生命週期與玩家識別。
-- [ ] 實作大廳/房間管理：登入暱稱驗證、房間建立/列表/加入/離開、房主權限及人數上限。
-- [ ] 實作 Server 權威遊戲迴圈：處理 `C2S_INPUT_STATE`，更新物理、碰撞、玩家、鑰匙、大門與機關狀態。
-- [ ] 實作關卡規則及狀態廣播：覆蓋 6 關合作機制，定義各機關在 `S2C_STATE_SYNC` 中的數值含義。
-- [ ] 實作開始遊戲、選關、通關結算、退出關卡、錯誤回覆及玩家斷線時的房間處理。
-- [ ] 讓 `make server` 有效：補上 Server 原始碼，並驗證 Server 不依賴 Raylib、可在 headless Linux 執行。
-- [ ] 逐項核對 Client/Server 對 [`include/protocol.h`](include/protocol.h) 的封包類型、長度、欄位順序、byte order 與錯誤處理。
+- [x] 實作 `src/server_main.c`：TCP 監聽、接受多個 Client、連線生命週期與玩家識別。
+- [x] 實作大廳/房間管理：登入暱稱驗證、房間建立/列表/加入/離開、房主權限及人數上限。
+- [x] 實作 Server 權威遊戲迴圈：處理 `C2S_INPUT_STATE`，更新物理、碰撞、玩家、鑰匙、大門與機關狀態。
+- [x] 實作關卡規則及狀態廣播：覆蓋 6 關合作機制，定義各機關在 `S2C_STATE_SYNC` 中的數值含義。
+- [x] 實作開始遊戲、選關、通關結算、退出關卡、錯誤回覆及玩家斷線時的房間處理。
+- [x] 讓 `make server` 有效：補上 Server 原始碼，並驗證 Server 不依賴 Raylib、可在 headless Linux 執行。
+- [x] 逐項核對 Client/Server 對 [`include/protocol.h`](include/protocol.h) 的封包類型、長度、欄位順序、byte order 與錯誤處理。
+
+### P0（Client 組員接手對接項目）
+
+- [ ] **同步房內槽位 `player_id`**：於 [`src/client_state.c`](src/client_state.c) 收到 `S2C_ROOM_UPDATE` 時比對 `my_nickname`，更新本地 `ctx->my_player_id`（對應房內 `0~9` 槽位與貓咪顏色）。
+- [ ] **關卡 2 按鈕倒數小視窗 UI**：於 [`src/game_render.c`](src/game_render.c) 為 `MECH_SYNC_BUTTON` 繪製按鈕上方的動態倒數小視窗（讀取 `abs(value)` 顯示秒數，並依 `active_players` 顯示成功/失敗狀態），並依實際遊玩手感調整 [`include/maps.h`](include/maps.h) 的 `LEVEL2_COUNTDOWN_MS` 與 `LEVEL2_MAX_SUM_ERROR_MS`。
 
 ### P1：調整關卡地圖與參數
 
