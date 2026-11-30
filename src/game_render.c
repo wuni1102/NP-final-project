@@ -37,6 +37,34 @@ void game_render_init(void) {
     memset(&g_game, 0, sizeof(g_game));
 }
 
+void game_render_draw_cat_body(float x, float y, int8_t facing, Color body_col) {
+    float w = (float)PLAYER_WIDTH;
+    float h = (float)PLAYER_HEIGHT;
+    const float ear_h = 9.0f;
+
+    DrawTriangle(
+        (Vector2){ x + 2.0f,  y + 4.0f },
+        (Vector2){ x + 11.0f, y + 4.0f },
+        (Vector2){ x + 5.0f,  y - ear_h },
+        body_col
+    );
+    DrawTriangle(
+        (Vector2){ x + w - 11.0f, y + 4.0f },
+        (Vector2){ x + w - 2.0f,  y + 4.0f },
+        (Vector2){ x + w - 5.0f,  y - ear_h },
+        body_col
+    );
+
+    Rectangle body = { x, y, w, h };
+    DrawRectangleRounded(body, 0.25f, 6, body_col);
+    DrawRectangleRoundedLinesEx(body, 0.25f, 6, 2.0f, COL_TEXT_INK);
+
+    float eye_offset = (facing >= 0) ? 4.0f : -4.0f;
+    float eye_y = y + h * 0.38f;
+    DrawCircle((int)(x + w * 0.35f + eye_offset), (int)eye_y, 2.5f, COL_TEXT_INK);
+    DrawCircle((int)(x + w * 0.65f + eye_offset), (int)eye_y, 2.5f, COL_TEXT_INK);
+}
+
 /* =========================================================================
  * 1. 輸入採集與本機預測過濾 (update_ingame_input)
  * ========================================================================= */
@@ -308,39 +336,14 @@ static void draw_player_cat(const ClientContext *ctx, int idx) {
     if (!rp->active) return;
 
     Color body_col = PLAYER_CAT_COLORS[idx % MAX_PLAYERS_PER_ROOM];
-    bool squashed  = ((rp->state_flags & PSTATE_SQUASHED) != 0);
     bool frozen    = ((rp->state_flags & PSTATE_FROZEN)   != 0);
 
-    float w = (float)PLAYER_WIDTH;
-    float h = squashed ? (PLAYER_HEIGHT * 0.55f) : (float)PLAYER_HEIGHT;
     float x = rp->render_x;
-    float y = rp->render_y + ((float)PLAYER_HEIGHT - h);
-
-    /* 貓耳 */
-    float ear_h = squashed ? 5.0f : 9.0f;
-    DrawTriangle(
-        (Vector2){ x + 2.0f,  y + 4.0f },
-        (Vector2){ x + 11.0f, y + 4.0f },
-        (Vector2){ x + 5.0f,  y - ear_h },
-        body_col
-    );
-    DrawTriangle(
-        (Vector2){ x + w - 11.0f, y + 4.0f },
-        (Vector2){ x + w - 2.0f,  y + 4.0f },
-        (Vector2){ x + w - 5.0f,  y - ear_h },
-        body_col
-    );
-
-    /* 身體方塊 */
-    Rectangle body = { x, y, w, h };
-    DrawRectangleRounded(body, 0.25f, 6, body_col);
-    DrawRectangleRoundedLinesEx(body, 0.25f, 6, 2.0f, COL_TEXT_INK);
-
-    /* 依 facing 朝向繪製眼睛 */
-    float eye_offset = (rp->facing >= 0) ? 4.0f : -4.0f;
-    float eye_y      = y + h * 0.38f;
-    DrawCircle((int)(x + w * 0.35f + eye_offset), (int)eye_y, 2.5f, COL_TEXT_INK);
-    DrawCircle((int)(x + w * 0.65f + eye_offset), (int)eye_y, 2.5f, COL_TEXT_INK);
+    float y = rp->render_y;
+    float w = (float)PLAYER_WIDTH;
+    float h = (float)PLAYER_HEIGHT;
+    float ear_h = 9.0f;
+    game_render_draw_cat_body(x, y, rp->facing, body_col);
 
     /* 鬼魂凍結冰霜外框 */
     if (frozen) {

@@ -128,6 +128,34 @@ static void resolve_static_x(ServerLevelState *lvl, const LevelMapData *map, int
     }
 }
 
+static void resolve_dynamic_x(ServerLevelState *lvl, int slot, float dir_hint) {
+    ServerPlayerPhys *p = &lvl->players[slot];
+    if (p->x < 0.0f) p->x = 0.0f;
+    if (p->x + PLAYER_WIDTH > WORLD_WIDTH) {
+        p->x = (float)(WORLD_WIDTH - PLAYER_WIDTH);
+    }
+
+    for (int i = 0; i < lvl->mech_count; i++) {
+        const ServerMechPhys *m = &lvl->mechs[i];
+        if (m->mech_type != MECH_MOVING_PLATFORM &&
+            m->mech_type != MECH_COUNT_PLATFORM) continue;
+        if (!aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
+                          m->x, m->y, (float)m->w, (float)m->h)) continue;
+
+        if (dir_hint > 0.0f) {
+            p->x = m->x - PLAYER_WIDTH;
+        } else if (dir_hint < 0.0f) {
+            p->x = m->x + (float)m->w;
+        } else {
+            float pen_left = p->x + PLAYER_WIDTH - m->x;
+            float pen_right = m->x + (float)m->w - p->x;
+            p->x = pen_left < pen_right
+                 ? m->x - PLAYER_WIDTH
+                 : m->x + (float)m->w;
+        }
+    }
+}
+
 static void oscillate_y(ServerMechPhys *m, const MechanismInitDef *def, float dt) {
     if (def->max_bound <= def->min_bound || def->speed == 0) return;
     m->y += m->dir * (float)def->speed * dt;
@@ -736,6 +764,33 @@ void server_physics_step(ServerLevelState *lvl, float dt) {
             p->x += mech_dx[mi];
             p->y += mech_dy[mi];
             resolve_static_x(lvl, map, s, mech_dx[mi]);
+            resolve_dynamic_x(lvl, s, mech_dx[mi]);
+        }
+
+        for (int m_idx = 0; m_idx < lvl->mech_count; m_idx++) {
+            const ServerMechPhys *m = &lvl->mechs[m_idx];
+            if ((m->mech_type != MECH_MOVING_PLATFORM &&
+                 m->mech_type != MECH_COUNT_PLATFORM) ||
+                fabsf(mech_dy[m_idx]) < 0.0001f) continue;
+
+            float old_y = m->y - mech_dy[m_idx];
+            bool was_overlapping = aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
+                                                m->x, old_y, (float)m->w, (float)m->h);
+            bool overlaps_now = aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
+                                             m->x, m->y, (float)m->w, (float)m->h);
+            if (was_overlapping || !overlaps_now) continue;
+
+            if (mech_dy[m_idx] < 0.0f && p->y < old_y) {
+                p->y = m->y - PLAYER_HEIGHT;
+                p->vy = 0.0f;
+                p->grounded = true;
+                p->standing_mech = (int8_t)m_idx;
+                p->state_flags |= PSTATE_GROUNDED;
+            } else if (mech_dy[m_idx] > 0.0f &&
+                       p->y >= old_y + (float)m->h) {
+                p->y = m->y + (float)m->h;
+                p->vy = 0.0f;
+            }
         }
     }
 
@@ -796,6 +851,7 @@ void server_physics_step(ServerLevelState *lvl, float dt) {
         p->vx = vx;
         p->x += vx * dt;
         resolve_static_x(lvl, map, s, vx);
+        resolve_dynamic_x(lvl, s, vx);
     }
 
     /* 玩家之間水平推動 (迭代確保連鎖推動穩定) */
@@ -836,25 +892,36 @@ void server_physics_step(ServerLevelState *lvl, float dt) {
                 float pen = (left_p->x + PLAYER_WIDTH) - right_p->x;
                 if (pen <= 0.0f) continue;
 
-                if (left_dx > right_dx + 0.001f) {
+                bool left_pushes_right = left_dx > right_dx + 0.001f &&
+                                         left_dx > 0.001f;
+                bool right_pushes_left = right_dx < left_dx - 0.001f &&
+                                         right_dx < -0.001f;
+
+                if (left_pushes_right && !right_pushes_left) {
                     right_p->x += pen;
                     resolve_static_x(lvl, map, right_slot, 1.0f);
+                    resolve_dynamic_x(lvl, right_slot, 1.0f);
                     if (left_p->x + PLAYER_WIDTH > right_p->x) {
                         left_p->x = right_p->x - PLAYER_WIDTH;
                         resolve_static_x(lvl, map, left_slot, -1.0f);
+                        resolve_dynamic_x(lvl, left_slot, -1.0f);
                     }
-                } else if (right_dx < left_dx - 0.001f) {
+                } else if (right_pushes_left && !left_pushes_right) {
                     left_p->x -= pen;
                     resolve_static_x(lvl, map, left_slot, -1.0f);
+                    resolve_dynamic_x(lvl, left_slot, -1.0f);
                     if (left_p->x + PLAYER_WIDTH > right_p->x) {
                         right_p->x = left_p->x + PLAYER_WIDTH;
                         resolve_static_x(lvl, map, right_slot, 1.0f);
+                        resolve_dynamic_x(lvl, right_slot, 1.0f);
                     }
                 } else {
                     left_p->x  -= pen * 0.5f;
                     right_p->x += pen * 0.5f;
                     resolve_static_x(lvl, map, left_slot, -1.0f);
                     resolve_static_x(lvl, map, right_slot, 1.0f);
+                    resolve_dynamic_x(lvl, left_slot, -1.0f);
+                    resolve_dynamic_x(lvl, right_slot, 1.0f);
                 }
             }
         }
@@ -938,15 +1005,23 @@ void server_physics_step(ServerLevelState *lvl, float dt) {
                 m->mech_type != MECH_COUNT_PLATFORM) {
                 continue;
             }
+            if (!(p->x + PLAYER_WIDTH > m->x &&
+                  p->x < m->x + (float)m->w)) continue;
+
+            float old_top = m->y - mech_dy[mi];
+            float old_bottom = old_top + (float)m->h;
             if (p->vy >= 0.0f &&
-                (p->x + PLAYER_WIDTH > m->x) &&
-                (p->x < m->x + (float)m->w) &&
-                (p->prev_y + PLAYER_HEIGHT <= m->y + 18.0f) &&
-                (p->y + PLAYER_HEIGHT >= m->y)) {
+                p->prev_y + PLAYER_HEIGHT <= old_top + 18.0f &&
+                p->y + PLAYER_HEIGHT >= m->y) {
                 p->y = m->y - PLAYER_HEIGHT;
                 p->vy = 0.0f;
                 p->grounded = true;
                 p->standing_mech = (int8_t)mi;
+            } else if (p->vy < 0.0f &&
+                       p->prev_y >= old_bottom - 18.0f &&
+                       p->y <= m->y + (float)m->h) {
+                p->y = m->y + (float)m->h;
+                p->vy = 0.0f;
             }
         }
 

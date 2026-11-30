@@ -1,11 +1,12 @@
 # PIKO PARK 多人合作遊戲
 
-以 C、Raylib 與 TCP 通訊實作的多人合作平台遊戲專題。Client 已有登入、大廳、等待室、選關與遊戲畫面；目前預設以內嵌 Mock Server 模式執行。真實 TCP Client 協定程式已建立，但 Server 尚未實作。
+以 C、Raylib 與 TCP 通訊實作的多人合作平台遊戲專題。Client 提供登入、大廳、等待室、選關與六個關卡；Server 使用權威式物理模擬與房間管理。
 
 > **目前狀態**
-> - `make client` 可建置 Client；`make server` 可建置無 Raylib 相依的純 C Authoritative Multi-Room Server（可於 headless Linux 編譯與執行）。
-> - `include/client_net.h` 預設 `ENABLE_MOCK_SERVER` 為 `1`，可離線檢視 UI 及簡化版單人遊戲模擬；設為 `0` 後可連接 `./server [port]` 進行真實多人連線。
-> - 尚待 Client 端對接項目（`S2C_ROOM_UPDATE` 同步 `my_player_id` 與關卡 2 倒數 UI）列於 [`todo.md`](todo.md)。
+> - `make client` 可建置 Client；`make server` 可建置無 Raylib 相依的純 C Authoritative Multi-Room Server。
+> - `include/client_net.h` 預設 `ENABLE_MOCK_SERVER` 為 `0`，使用 TCP 連接 Server；Mock 模式可切換為 `1`，用於離線 UI 檢視。
+> - 房間 `player_id` 同步已完成。關卡 2 倒數 UI 與其他待完成項目列於 [`todo.md`](todo.md)。
+> - 最近修正包含 Lobby/遊戲角色外觀一致、遊戲內雙向推擠與動態平台碰撞；詳見 [`changelog.md`](changelog.md)。
 
 ## 目錄與程式碼架構
 
@@ -13,6 +14,7 @@
 NP-final-project/
 ├── Makefile
 ├── README.md
+├── changelog.md
 ├── todo.md
 ├── include/
 │   ├── client_net.h
@@ -48,7 +50,7 @@ NP-final-project/
 | [`src/protocol.c`](src/protocol.c) | 封包框架、完整 TCP 讀寫及各類 Client/Server payload 的逐欄位序列化/反序列化。 |
 | [`src/server_main.c`](src/server_main.c) | Server 進入點；TCP Listen (`SO_REUSEADDR`/`TCP_NODELAY`/`SIGPIPE` 忽略)、Client Reader Thread 與大廳登入分派。 |
 | [`src/server_room.c`](src/server_room.c) | 無限多房生命週期管理、獨立 Room Thread (60 Hz `clock_nanosleep`) 與斷線強制關閉保護。 |
-| [`src/server_physics.c`](src/server_physics.c) | 60 Hz X/Y 分離 AABB 碰撞、水平互推、Parent-Child Stacking Tree 疊羅漢與 6 大關卡 `ILevelRules` 策略。 |
+| [`src/server_physics.c`](src/server_physics.c) | 60 Hz X/Y 分離 AABB 碰撞、雙向玩家推擠、動態平台碰撞、Parent-Child Stacking Tree 疊羅漢與 6 大關卡 `ILevelRules` 策略。 |
 | [`src/ui_menus.c`](src/ui_menus.c) | Raylib/raygui 登入、大廳、等待室、選關及全域提示視窗。 |
 | [`src/game_render.c`](src/game_render.c) | 遊戲輸入採集、快捷短語/Ping，以及地圖、玩家、機關、鑰匙、大門和 HUD 繪製。 |
 
@@ -111,7 +113,9 @@ make server
 ./server 9000   # 或透過命令列參數指定 Port
 ```
 
-### 離線 Mock 模式（目前預設）
+### 離線 Mock 模式（選用）
+
+需要離線檢視 UI 時，將 [`include/client_net.h`](include/client_net.h) 的 `ENABLE_MOCK_SERVER` 設為 `1`，重建 Client；恢復多人連線時設回 `0`。
 
 ```bash
 ./client
@@ -128,9 +132,9 @@ make server
 
 Mock 物理是 `client_net.c` 內的簡化實作，主要用於介面與單機操作檢查；它不模擬完整的多人權威伺服器，也不代表所有關卡合作規則已完成。離線模式下按 `S` 會在大門已開時觸發模擬通關。
 
-### 真實 TCP Client 編譯（待 Server 完成後整合）
+### 真實 TCP 多人模式（預設）
 
-將 [`include/client_net.h`](include/client_net.h) 中 `ENABLE_MOCK_SERVER` 改為 `0`，再重新建置：
+啟動 Server 後，預設設定即可使用 TCP 連線：
 
 ```bash
 make clean
@@ -138,11 +142,11 @@ make client
 ./client
 ```
 
-此模式會依登入畫面輸入的 IPv4 與 Port 建立 TCP 連線，預設值為 `127.0.0.1:8888`。由於目前沒有 Server 程式，除非已有符合本專案協定的 Server 在該位址監聽，否則連線會失敗。改回離線操作時將開關設回 `1` 並重新建置。
+Client 依登入畫面輸入的 IPv4 與 Port 建立 TCP 連線，預設值為 `127.0.0.1:8888`。請確認有相容 Server 正在該位址與 Port 監聽。
 
 ### 測試狀態與建議驗收
 
-目前沒有單元測試、整合測試或 `make test`。可執行 `make client` 確認編譯；之後需在有圖形環境的主機執行上述手動測試。Server 完成後，再以兩個 Client 分別連至同一 Server，驗證登入、建立/加入房間、房主權限、選關、輸入同步、通關、斷線及房間關閉等完整流程。
+目前沒有專案內建的單元測試、整合測試或 `make test`。最近一次驗證以 `make clean && make client && make server` 建置成功，並以 Server 物理步進檢查左右雙向推擠。圖形與多人行為仍需在有 GUI 環境中，以兩個 Client 連至同一 Server，手動驗證登入、房間、玩家推擠、動態平台、關卡流程及斷線處理。
 
 ## 程式運行流程
 
@@ -210,7 +214,7 @@ Server 採用雙層 ID 生命週期解耦，支援無限多房並行（單房最
 
 ## 常見問題
 
-- **`make server` 找不到 `src/server_main.c`**：這是目前尚未完成的 Server，不是 Raylib 安裝問題。
+- **`make server` 失敗**：確認在專案根目錄執行，並檢查 GCC 與 Make 是否安裝。
 - **`./client` 無法開啟視窗**：確認主機有桌面圖形環境及 Raylib 所需的 OpenGL/X11 相依套件；WSL2 需有 WSLg/X Server。
 - **使用 TCP 模式後連線失敗**：確認 `ENABLE_MOCK_SERVER` 已設為 `0`、Client 已重新建置，並且指定的 IPv4/Port 有相容 Server 正在監聽。
 - **修改標頭檔後變更似乎未生效**：Makefile 的 Client target 以原始碼與 Raylib 靜態庫作為依賴，未完整追蹤所有標頭相依。可執行 `make clean && make client` 強制重建。

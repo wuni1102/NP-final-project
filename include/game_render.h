@@ -18,6 +18,11 @@ extern "C" {
 void game_render_init(void);
 
 /**
+ * @brief Draw the shared player-cat body at its world-space top-left position.
+ */
+void game_render_draw_cat_body(float x, float y, int8_t facing, Color body_color);
+
+/**
  * @brief 採集鍵盤與滑鼠輸入、執行本機狀態過濾並發送 C2S_INPUT_STATE
  *        (包含 Tab 快捷短語輪盤、滑鼠右鍵 Mouse Ping 與 ESC 退出關卡)
  */

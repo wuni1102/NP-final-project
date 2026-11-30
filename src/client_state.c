@@ -123,7 +123,8 @@ void client_state_sync_from_net(ClientContext *ctx, float dt) {
         if (ctx->clear_banner_timer < 0.0f) ctx->clear_banner_timer = 0.0f;
     }
 
-    if (ctx->current_screen != SCREEN_IN_GAME) return;
+    if (ctx->current_screen != SCREEN_IN_GAME &&
+        ctx->current_screen != SCREEN_WAITING_ROOM) return;
 
     /* 若本幀收到新快照，更新各玩家的目標座標與一次性氣泡/Ping事件 */
     if (got_sync) {
@@ -245,6 +246,13 @@ void client_netbuf_on_room_list(ClientContext *ctx, const PktRoomList *list) {
 void client_netbuf_on_room_update(ClientContext *ctx, const PktRoomUpdate *update) {
     pthread_mutex_lock(&ctx->net_mutex);
     memcpy(&ctx->net_buf.room_info, update, sizeof(PktRoomUpdate));
+    ctx->net_buf.my_player_id = 0;
+    for (uint8_t i = 0; i < update->member_count && i < MAX_PLAYERS_PER_ROOM; i++) {
+        if (strncmp(update->members[i].nickname, ctx->my_nickname, MAX_NICKNAME_LEN) == 0) {
+            ctx->net_buf.my_player_id = update->members[i].player_id;
+            break;
+        }
+    }
     /* 若目前還在純大廳畫面，收到房間更新代表成功創建或加入房間，切換至等待室 */
     if (ctx->current_screen == SCREEN_LOBBY) {
         ctx->net_buf.pending_screen     = SCREEN_WAITING_ROOM;
@@ -288,6 +296,7 @@ void client_netbuf_on_level_clear(ClientContext *ctx, uint8_t level_id, uint32_t
 
 void client_netbuf_on_force_closed(ClientContext *ctx, const char *reason) {
     pthread_mutex_lock(&ctx->net_mutex);
+    ctx->net_buf.my_player_id = 0;
     memset(&ctx->net_buf.room_info, 0, sizeof(PktRoomUpdate));
     memset(ctx->net_buf.cleared_levels, 0, TOTAL_LEVELS);
     ctx->net_buf.pending_screen     = SCREEN_LOBBY;

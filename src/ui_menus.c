@@ -5,6 +5,7 @@
 
 #include "ui_menus.h"
 #include "client_net.h"
+#include "game_render.h"
 #include "maps.h"
 
 #include "raylib.h"
@@ -58,28 +59,14 @@ static const Color COL_GOLD_CROWN   = { 250, 195, 25,  255 };
 /* =========================================================================
  * 內部共用繪圖輔助函式：繪製迷你貓咪頭像與皇冠
  * ========================================================================= */
-static void draw_cat_avatar(float cx, float cy, float size, Color body_col, bool is_host) {
+static void draw_cat_avatar(float cx, float cy, float size, Color body_col, bool is_host, int8_t facing) {
     float half = size * 0.5f;
-    Rectangle body = { cx - half, cy - half + 4.0f, size, size - 4.0f };
-
-    /* 貓耳 */
-    Vector2 ear_l1 = { cx - half + 2.0f,  cy - half + 6.0f };
-    Vector2 ear_l2 = { cx - half + 12.0f, cy - half + 6.0f };
-    Vector2 ear_l3 = { cx - half + 5.0f,  cy - half - 6.0f };
-    DrawTriangle(ear_l1, ear_l2, ear_l3, body_col);
-
-    Vector2 ear_r1 = { cx + half - 12.0f, cy - half + 6.0f };
-    Vector2 ear_r2 = { cx + half - 2.0f,  cy - half + 6.0f };
-    Vector2 ear_r3 = { cx + half - 5.0f,  cy - half - 6.0f };
-    DrawTriangle(ear_r1, ear_r2, ear_r3, body_col);
-
-    /* 身體方塊 */
-    DrawRectangleRounded(body, 0.25f, 6, body_col);
-    DrawRectangleRoundedLinesEx(body, 0.25f, 6, 2.0f, COL_TEXT_DARK);
-
-    /* 眼睛 */
-    DrawCircle((int)(cx - size * 0.18f), (int)(cy + 2.0f), 2.5f, COL_TEXT_DARK);
-    DrawCircle((int)(cx + size * 0.18f), (int)(cy + 2.0f), 2.5f, COL_TEXT_DARK);
+    (void)half;
+    (void)size;
+    game_render_draw_cat_body(cx - PLAYER_WIDTH * 0.5f,
+                              cy - 20.0f,
+                              facing,
+                              body_col);
 
     /* 房主皇冠 */
     if (is_host) {
@@ -121,7 +108,7 @@ void draw_screen_login(ClientContext *ctx) {
     DrawRectangle(0, 640, WORLD_WIDTH, 80, (Color){ 238, 198, 138, 255 });
     DrawRectangle(0, 640, WORLD_WIDTH, 6, COL_PANEL_LINE);
     for (int i = 0; i < 6; i++) {
-        draw_cat_avatar(160.0f + i * 190.0f, 618.0f, 40.0f, PLAYER_CAT_COLORS[i], (i == 0));
+        draw_cat_avatar(160.0f + i * 190.0f, 618.0f, 40.0f, PLAYER_CAT_COLORS[i], (i == 0), 1);
     }
 
     /* 主標題 LOGO */
@@ -328,56 +315,26 @@ void draw_screen_waiting(ClientContext *ctx) {
     /* 本地玩家在等待場內移動與跳躍 */
     uint8_t me = ctx->my_player_id;
     if (me < MAX_PLAYERS_PER_ROOM) {
-        float dt = GetFrameTime();
-        float vx = 0.0f;
-        if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) {
-            vx -= (float)lobby->move_speed;
-            g_ui.lobby_facing[me] = -1;
+        PktInputState lobby_input;
+        memset(&lobby_input, 0, sizeof(lobby_input));
+        if (IsKeyDown(KEY_A) || IsKeyDown(KEY_LEFT)) lobby_input.key_mask |= INPUT_KEY_LEFT;
+        if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) lobby_input.key_mask |= INPUT_KEY_RIGHT;
+        if (IsKeyDown(KEY_W) || IsKeyDown(KEY_UP) || IsKeyDown(KEY_SPACE)) {
+            lobby_input.key_mask |= INPUT_KEY_JUMP;
         }
-        if (IsKeyDown(KEY_D) || IsKeyDown(KEY_RIGHT)) {
-            vx += (float)lobby->move_speed;
-            g_ui.lobby_facing[me] = 1;
-        }
+        net_send_input_state(ctx, &lobby_input);
+    }
 
-        if ((IsKeyPressed(KEY_W) || IsKeyPressed(KEY_UP) || IsKeyPressed(KEY_SPACE)) &&
-            g_ui.lobby_grounded[me]) {
-            g_ui.lobby_vy[me] = (float)lobby->jump_velocity;
-            g_ui.lobby_grounded[me] = false;
-        }
-
-        g_ui.lobby_x[me] += vx * dt;
-        if (g_ui.lobby_x[me] < 24.0f) g_ui.lobby_x[me] = 24.0f;
-        if (g_ui.lobby_x[me] + 32.0f > WORLD_WIDTH - 24.0f) {
-            g_ui.lobby_x[me] = (float)(WORLD_WIDTH - 24 - 32);
-        }
-
-        g_ui.lobby_vy[me] += (float)lobby->gravity * dt;
-        g_ui.lobby_y[me] += g_ui.lobby_vy[me] * dt;
-
-        const float floor_y = (float)lobby->floor.y;
-        g_ui.lobby_grounded[me] = false;
-
-        for (int p = 0; p < lobby->platform_count && p < MAX_LOBBY_PLATFORMS; p++) {
-            const MapRect *platform = &lobby->platforms[p];
-            float px = (float)platform->x;
-            float py = (float)platform->y;
-            float pw = (float)platform->w;
-            float ph = (float)platform->h;
-            bool overlap_x = g_ui.lobby_x[me] + 32.0f > px &&
-                             g_ui.lobby_x[me] < px + pw;
-            bool overlap_y = g_ui.lobby_y[me] + 36.0f >= py &&
-                             g_ui.lobby_y[me] + 36.0f <= py + ph + 12.0f;
-            if (overlap_x && overlap_y && g_ui.lobby_vy[me] >= 0.0f) {
-                g_ui.lobby_y[me] = py - 36.0f;
-                g_ui.lobby_vy[me] = 0.0f;
-                g_ui.lobby_grounded[me] = true;
-            }
-        }
-
-        if (g_ui.lobby_y[me] + 36.0f >= floor_y) {
-            g_ui.lobby_y[me] = floor_y - 36.0f;
-            g_ui.lobby_vy[me] = 0.0f;
-            g_ui.lobby_grounded[me] = true;
+    /* Waiting Room positions are owned only by the Server snapshot. */
+    if (ctx->current_snap.player_count > 0) {
+        for (uint8_t i = 0; i < ctx->current_snap.player_count; i++) {
+            const PlayerNetState *p = &ctx->current_snap.players[i];
+            if (p->player_id >= MAX_PLAYERS_PER_ROOM) continue;
+            g_ui.lobby_x[p->player_id] = (float)p->x;
+            g_ui.lobby_y[p->player_id] = (float)p->y;
+            g_ui.lobby_facing[p->player_id] = p->facing;
+            g_ui.lobby_grounded[p->player_id] =
+                (p->state_flags & PSTATE_GROUNDED) != 0;
         }
     }
 
@@ -440,7 +397,8 @@ void draw_screen_waiting(ClientContext *ctx) {
                         g_ui.lobby_y[pid] + 20.0f,
                         40.0f,
                         PLAYER_CAT_COLORS[pid % MAX_PLAYERS_PER_ROOM],
-                        is_host);
+                        is_host,
+                        g_ui.lobby_facing[pid]);
 
         int label_w = MeasureText(m->nickname, 16);
         DrawText(m->nickname,

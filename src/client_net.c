@@ -714,6 +714,7 @@ bool net_leave_room(ClientContext *ctx) {
 
 #if ENABLE_MOCK_SERVER
     pthread_mutex_lock(&ctx->net_mutex);
+    ctx->net_buf.my_player_id = 0;
     memset(&ctx->net_buf.room_info, 0, sizeof(ctx->net_buf.room_info));
     ctx->net_buf.pending_screen     = SCREEN_LOBBY;
     ctx->net_buf.has_pending_screen = true;
@@ -721,6 +722,9 @@ bool net_leave_room(ClientContext *ctx) {
     return ctx->is_connected;
 #else
     if (!ctx->is_connected) return false;
+    pthread_mutex_lock(&ctx->net_mutex);
+    ctx->net_buf.my_player_id = 0;
+    pthread_mutex_unlock(&ctx->net_mutex);
     return (proto_send_packet(ctx->sockfd, C2S_LEAVE_ROOM, NULL, 0) == 0);
 #endif
 }

@@ -21,7 +21,7 @@ extern "C" {
  *   0 = 啟用真實 TCP Socket 連線與 pthread Receiver Thread
  * ========================================================================= */
 #ifndef ENABLE_MOCK_SERVER
-#define ENABLE_MOCK_SERVER 1
+#define ENABLE_MOCK_SERVER 0
 #endif
 
 /* =========================================================================

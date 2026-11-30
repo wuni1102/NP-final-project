@@ -14,8 +14,235 @@
 #include <string.h>
 #include <errno.h>
 #include <time.h>
+#include <math.h>
 
 ServerLobby g_lobby;
+
+static void init_waiting_lobby_players(ServerRoom *room) {
+    if (!room) return;
+    memset(&room->level_state, 0, sizeof(room->level_state));
+    room->level_state.level_id = 0;
+    room->level_state.key_holder_slot = -1;
+
+    const LobbyMapData *lobby = &LOBBY_MAP;
+    uint8_t idx = 0;
+    for (uint8_t slot = 0; slot < MAX_PLAYERS_PER_ROOM; slot++) {
+        ServerPlayerPhys *p = &room->level_state.players[slot];
+        p->slot_id = slot;
+        p->parent_slot = -1;
+        p->standing_mech = -1;
+        p->active = (room->members[slot] != NULL);
+        if (!p->active) continue;
+        p->x = (float)(lobby->spawn_x + idx * lobby->spawn_spacing_x);
+        p->y = (float)lobby->spawn_y;
+        p->vx = 0.0f;
+        p->vy = 0.0f;
+        p->facing = (slot == room->host_slot) ? 1 : -1;
+        p->grounded = true;
+        p->state_flags = PSTATE_GROUNDED;
+        idx++;
+    }
+    room->level_state.active_player_count = idx;
+}
+
+static bool lobby_aabb_overlap(float ax, float ay, float aw, float ah,
+                               float bx, float by, float bw, float bh) {
+    return ax + aw > bx && ax < bx + bw &&
+           ay + ah > by && ay < by + bh;
+}
+
+static void resolve_lobby_static_x(ServerLevelState *lvl, uint8_t slot,
+                                   float dir_hint) {
+    ServerPlayerPhys *p = &lvl->players[slot];
+    const LobbyMapData *lobby = &LOBBY_MAP;
+    if (p->x < 24.0f) p->x = 24.0f;
+    if (p->x + PLAYER_WIDTH > WORLD_WIDTH - 24.0f) {
+        p->x = (float)(WORLD_WIDTH - 24 - PLAYER_WIDTH);
+    }
+
+    for (uint8_t pi = 0; pi < lobby->platform_count; pi++) {
+        const MapRect *platform = &lobby->platforms[pi];
+        if (!lobby_aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
+                                (float)platform->x, (float)platform->y,
+                                (float)platform->w, (float)platform->h)) continue;
+        if (dir_hint > 0.0f) {
+            p->x = (float)(platform->x - PLAYER_WIDTH);
+        } else if (dir_hint < 0.0f) {
+            p->x = (float)(platform->x + platform->w);
+        } else {
+            float pen_left = (p->x + PLAYER_WIDTH) - (float)platform->x;
+            float pen_right = (float)(platform->x + platform->w) - p->x;
+            p->x = pen_left < pen_right
+                 ? (float)(platform->x - PLAYER_WIDTH)
+                 : (float)(platform->x + platform->w);
+        }
+    }
+}
+
+static void step_waiting_lobby(ServerRoom *room, float dt) {
+    if (!room) return;
+    const LobbyMapData *lobby = &LOBBY_MAP;
+    ServerLevelState *lvl = &room->level_state;
+
+    bool was_squashed[MAX_PLAYERS_PER_ROOM] = { false };
+
+    /* Same X/Y split as in-game physics: resolve horizontal motion first. */
+    for (uint8_t s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
+        ServerPlayerPhys *p = &lvl->players[s];
+        if (!p->active) continue;
+        p->prev_x = p->x;
+        p->prev_y = p->y;
+        was_squashed[s] = (p->state_flags & PSTATE_SQUASHED) != 0;
+        p->state_flags &= (uint8_t)(~PSTATE_SQUASHED);
+        p->eff_key_mask = p->raw_key_mask;
+        p->vx = 0.0f;
+        p->parent_slot = -1;
+
+        bool left = (p->eff_key_mask & INPUT_KEY_LEFT) != 0;
+        bool right = (p->eff_key_mask & INPUT_KEY_RIGHT) != 0;
+        if (left && !right) {
+            p->vx = -(float)lobby->move_speed;
+            p->facing = -1;
+        } else if (right && !left) {
+            p->vx = (float)lobby->move_speed;
+            p->facing = 1;
+        }
+        p->x += p->vx * dt;
+        resolve_lobby_static_x(lvl, s, p->vx);
+    }
+
+    /* Horizontal player pushes, same as in-game. */
+    for (uint8_t iter = 0; iter < MAX_PLAYERS_PER_ROOM; iter++) {
+        bool pushed = false;
+        for (uint8_t i = 0; i < MAX_PLAYERS_PER_ROOM; i++) {
+            ServerPlayerPhys *a = &lvl->players[i];
+            if (!a->active) continue;
+            for (uint8_t j = i + 1; j < MAX_PLAYERS_PER_ROOM; j++) {
+                ServerPlayerPhys *b = &lvl->players[j];
+                if (!b->active) continue;
+                bool y_overlap = (a->y + PLAYER_HEIGHT > b->y + 2.0f) &&
+                                 (a->y < b->y + PLAYER_HEIGHT - 2.0f);
+                if (!y_overlap) continue;
+                bool x_overlap = (a->x + PLAYER_WIDTH > b->x) &&
+                                 (a->x < b->x + PLAYER_WIDTH);
+                if (!x_overlap) continue;
+
+                pushed = true;
+                ServerPlayerPhys *left = a;
+                ServerPlayerPhys *right = b;
+                if (a->x > b->x) {
+                    left = b;
+                    right = a;
+                }
+                float pen = (left->x + PLAYER_WIDTH) - right->x;
+                if (pen <= 0.0f) continue;
+                left->x -= pen * 0.5f;
+                right->x += pen * 0.5f;
+                resolve_lobby_static_x(lvl, (left == a) ? i : j,
+                                       left->x < left->prev_x ? -1.0f : 1.0f);
+                resolve_lobby_static_x(lvl, (right == a) ? i : j,
+                                       right->x > right->prev_x ? 1.0f : -1.0f);
+            }
+        }
+        if (!pushed) break;
+    }
+
+    /* Vertical jump/gravity pass. */
+    int order[MAX_PLAYERS_PER_ROOM];
+    int n_active = 0;
+    for (uint8_t s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
+        ServerPlayerPhys *p = &lvl->players[s];
+        if (!p->active) continue;
+        if ((p->eff_key_mask & INPUT_KEY_JUMP) && p->grounded && !was_squashed[s] &&
+            !(p->state_flags & PSTATE_SQUASHED)) {
+            p->vy = (float)lobby->jump_velocity;
+            p->grounded = false;
+            p->state_flags &= (uint8_t)(~PSTATE_GROUNDED);
+        }
+
+        p->vy += (float)lobby->gravity * dt;
+        if (p->vy > PHYS_MAX_FALL_SPEED) p->vy = PHYS_MAX_FALL_SPEED;
+        p->y += p->vy * dt;
+        p->grounded = false;
+        p->state_flags &= (uint8_t)(~PSTATE_GROUNDED);
+        order[n_active++] = s;
+    }
+
+    /* Resolve bottom-to-top, without special overlap side corrections. */
+    for (int a = 0; a < n_active; a++) {
+        for (int b = a + 1; b < n_active; b++) {
+            if (lvl->players[order[b]].prev_y > lvl->players[order[a]].prev_y) {
+                int tmp = order[a];
+                order[a] = order[b];
+                order[b] = tmp;
+            }
+        }
+    }
+
+    for (int k = 0; k < n_active; k++) {
+        int s = order[k];
+        ServerPlayerPhys *p = &lvl->players[s];
+
+        for (uint8_t pi = 0; pi < lobby->platform_count; pi++) {
+            const MapRect *platform = &lobby->platforms[pi];
+            if (!lobby_aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
+                                     (float)platform->x, (float)platform->y,
+                                     (float)platform->w, (float)platform->h)) continue;
+            if (p->vy >= 0.0f &&
+                p->prev_y + PLAYER_HEIGHT <= (float)platform->y + 18.0f) {
+                p->y = (float)(platform->y - PLAYER_HEIGHT);
+                p->vy = 0.0f;
+                p->grounded = true;
+                p->state_flags |= PSTATE_GROUNDED;
+            } else if (p->vy < 0.0f) {
+                p->y = (float)(platform->y + platform->h);
+                p->vy = 0.0f;
+            }
+        }
+
+        if (p->y + PLAYER_HEIGHT >= (float)lobby->floor.y) {
+            p->y = (float)(lobby->floor.y - PLAYER_HEIGHT);
+            p->vy = 0.0f;
+            p->grounded = true;
+            p->state_flags |= PSTATE_GROUNDED;
+        }
+
+        int best_below = -1;
+        float best_y = 1e9f;
+        for (int prev = 0; prev < k; prev++) {
+            int j = order[prev];
+            ServerPlayerPhys *below = &lvl->players[j];
+            if (p->vy >= 0.0f &&
+                p->x + PLAYER_WIDTH > below->x &&
+                p->x < below->x + PLAYER_WIDTH &&
+                p->prev_y + PLAYER_HEIGHT <= below->y + 16.0f &&
+                p->y + PLAYER_HEIGHT >= below->y &&
+                below->y < best_y) {
+                best_below = j;
+                best_y = below->y;
+            }
+        }
+        if (best_below >= 0) {
+            p->y = lvl->players[best_below].y - PLAYER_HEIGHT;
+            p->vy = 0.0f;
+            p->grounded = true;
+            p->parent_slot = (int8_t)best_below;
+            lvl->players[best_below].state_flags |= PSTATE_SQUASHED;
+            p->state_flags |= PSTATE_GROUNDED;
+        }
+    }
+
+    /* Carry horizontal motion through stacking parent-child chains. */
+    for (int k = 0; k < n_active; k++) {
+        int s = order[k];
+        ServerPlayerPhys *p = &lvl->players[s];
+        if (p->parent_slot >= 0) {
+            ServerPlayerPhys *below = &lvl->players[p->parent_slot];
+            float dx = below->x - below->prev_x;
+            p->x += dx;
+        }
+    }
+}
 
 /* =========================================================================
  * 時間輔助函式 (60 Hz 固定週期與通關毫秒計算)
@@ -189,12 +416,44 @@ static void *room_thread_func(void *arg) {
     pthread_mutex_lock(&room->mutex);
     while (!room->closing) {
         if (room->state != ROOM_STATE_IN_GAME) {
-            pthread_cond_wait(&room->cond, &room->mutex);
-            if (room->closing) break;
-            if (room->state == ROOM_STATE_IN_GAME) {
-                clock_gettime(CLOCK_MONOTONIC, &next_tick);
+            if (room->state == ROOM_STATE_WAITING) {
+                step_waiting_lobby(room, PHYS_FIXED_DT);
+
+                PktStateSync sync_pkt;
+                server_physics_build_sync(&room->level_state, &sync_pkt);
+                sync_pkt.server_tick = room->level_state.tick++;
+
+                uint8_t sync_payload[PROTO_MAX_PAYLOAD_SIZE];
+                uint32_t sync_plen = proto_pack_state_sync(sync_payload, &sync_pkt);
+                uint8_t sync_wire[PROTO_HEADER_SIZE + PROTO_MAX_PAYLOAD_SIZE];
+                size_t sync_wlen = build_wire_packet(sync_wire, S2C_STATE_SYNC, sync_payload, sync_plen);
+
+                ServerClient *targets[MAX_PLAYERS_PER_ROOM];
+                int n_targets = collect_room_targets_locked(room, targets);
+                pthread_mutex_unlock(&room->mutex);
+                for (int i = 0; i < n_targets; i++) {
+                    server_send_raw(targets[i], sync_wire, sync_wlen);
+                    server_client_release(targets[i]);
+                }
+                advance_timespec(&next_tick, TICK_NS);
+                struct timespec now;
+                clock_gettime(CLOCK_MONOTONIC, &now);
+                if (timespec_diff_ns(&now, &next_tick) > 100000000L) {
+                    next_tick = now;
+                    advance_timespec(&next_tick, TICK_NS);
+                }
+                while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next_tick, NULL) == EINTR) {
+                }
+                pthread_mutex_lock(&room->mutex);
+                continue;
+            } else {
+                pthread_cond_wait(&room->cond, &room->mutex);
+                if (room->closing) break;
+                if (room->state == ROOM_STATE_IN_GAME) {
+                    clock_gettime(CLOCK_MONOTONIC, &next_tick);
+                }
+                continue;
             }
-            continue;
         }
 
         /* 1. 步進 60 Hz 權威物理 */
@@ -335,6 +594,7 @@ void server_handle_create_room(ServerClient *c) {
                 c->room_id = room->room_id;
                 c->slot_id = 0;
                 new_room_id = room->room_id;
+                init_waiting_lobby_players(room);
 
                 build_room_update_locked(room, &upd);
             }
@@ -409,8 +669,10 @@ void server_handle_join_room(ServerClient *c, uint32_t room_id) {
                     c->room_id = room->room_id;
                     c->slot_id = assigned_slot;
 
+                    init_waiting_lobby_players(room);
                     build_room_update_locked(room, &upd);
                     n_targets = collect_room_targets_locked(room, targets);
+                    init_waiting_lobby_players(room);
                 }
             }
             pthread_mutex_unlock(&room->mutex);
@@ -735,7 +997,8 @@ void server_handle_input_state(ServerClient *c, const PktInputState *pkt) {
         ServerRoom *room = c->room;
         uint8_t slot = c->slot_id;
         pthread_mutex_lock(&room->mutex);
-        if (room->state == ROOM_STATE_IN_GAME && slot < MAX_PLAYERS_PER_ROOM) {
+        if (slot < MAX_PLAYERS_PER_ROOM &&
+            (room->state == ROOM_STATE_WAITING || room->state == ROOM_STATE_IN_GAME)) {
             ServerPlayerPhys *p = &room->level_state.players[slot];
             if (p->active) {
                 p->raw_key_mask = pkt->key_mask;
