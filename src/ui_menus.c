@@ -70,7 +70,7 @@ static void draw_cat_avatar(float cx, float cy, float size, Color body_col, bool
 
     /* 房主皇冠 */
     if (is_host) {
-        float crown_y = cy - half - 9.0f;
+        float crown_y = cy - half - 32.0f;
         DrawTriangle(
             (Vector2){ cx - 10.0f, crown_y },
             (Vector2){ cx + 10.0f, crown_y },
@@ -421,30 +421,30 @@ void draw_screen_waiting(ClientContext *ctx) {
                           ? room->member_count >= 1
                           : room->member_count >= 2;
     if (am_i_host && enough_players) {
-        Rectangle start = { 430.0f, 598.0f, 420.0f, 62.0f };
+        Rectangle start = { 250.0f, 92.0f, 480.0f, 48.0f };
         DrawRectangleRounded(start, 0.25f, 8, (Color){ 255, 244, 218, 255 });
         DrawRectangleRoundedLinesEx(start, 0.25f, 8, 3.0f, COL_TITLE_ORANGE);
 
         const char *prompt = "Press Enter or START";
         DrawText(prompt, (int)(start.x + (start.width - MeasureText(prompt, 22)) * 0.5f),
-                 (int)(start.y + 18), 22, COL_TITLE_ORANGE);
+                 (int)(start.y + 13), 22, COL_TITLE_ORANGE);
 
         if (IsKeyPressed(KEY_ENTER) || IsKeyPressed(KEY_KP_ENTER)) {
             net_send_start_game(ctx);
         }
 
-        if (GuiButton((Rectangle){ 840.0f, 598.0f, 260.0f, 62.0f }, "START GAME  >>") &&
+        if (GuiButton((Rectangle){ 750.0f, 92.0f, 260.0f, 48.0f }, "START GAME  >>") &&
             !ctx->popup_visible) {
             net_send_start_game(ctx);
         }
     } else if (!am_i_host && enough_players) {
         const char *wait_msg = "Waiting for Host to press Enter...";
         DrawText(wait_msg, (int)((WORLD_WIDTH - MeasureText(wait_msg, 20)) * 0.5f),
-                 610, 20, COL_TEXT_MUTED);
+                 92, 20, COL_TEXT_MUTED);
     } else {
         const char *wait_msg = "Waiting for another player...";
         DrawText(wait_msg, (int)((WORLD_WIDTH - MeasureText(wait_msg, 20)) * 0.5f),
-                 610, 20, COL_TEXT_MUTED);
+                 92, 20, COL_TEXT_MUTED);
     }
 }
 
@@ -530,10 +530,6 @@ void draw_screen_level_select(ClientContext *ctx) {
         }
     }
 
-    /* 底部返回等待室按鈕 */
-    if (GuiButton((Rectangle){ 70, 625, 240, 48 }, "<< Back to Room") && !ctx->popup_visible) {
-        ctx->current_screen = SCREEN_WAITING_ROOM;
-    }
 }
 
 /* =========================================================================
@@ -545,7 +541,7 @@ void draw_global_popup(ClientContext *ctx) {
     /* 半透明背景遮罩阻擋底層點擊 */
     DrawRectangle(0, 0, WORLD_WIDTH, WORLD_HEIGHT, (Color){ 0, 0, 0, 130 });
 
-    Rectangle box = { (WORLD_WIDTH - 460) / 2.0f, (WORLD_HEIGHT - 200) / 2.0f, 460.0f, 200.0f };
+    Rectangle box = { (WORLD_WIDTH - 460) / 2.0f, (WORLD_HEIGHT - 220) / 2.0f, 460.0f, 220.0f };
 
     bool esc_pressed = false;
     if (ctx->exit_menu_escape_held) {
@@ -557,11 +553,18 @@ void draw_global_popup(ClientContext *ctx) {
     }
 
     if (ctx->exit_menu_mode == EXIT_MENU_LOBBY) {
-        int res = GuiMessageBox(box, "#191#Leave Room", ctx->popup_text, "Cancel");
-        Rectangle leave_btn = { box.x + 250.0f, box.y + box.height - 58.0f, 170.0f, 38.0f };
+        const char *title = "Leave Room";
+        DrawRectangleRounded(box, 0.08f, 8, COL_PANEL_BG);
+        DrawRectangleRoundedLinesEx(box, 0.08f, 8, 3.0f, COL_TITLE_ORANGE);
+        DrawText(title, (int)(box.x + 24), (int)(box.y + 18), 24, COL_TITLE_ORANGE);
+        DrawText(ctx->popup_text, (int)(box.x + 24), (int)(box.y + 58), 20, COL_TEXT_DARK);
+
+        Rectangle leave_btn = { box.x + 24.0f, box.y + 152.0f, 186.0f, 44.0f };
+        Rectangle cancel_btn = { box.x + 250.0f, box.y + 152.0f, 186.0f, 44.0f };
 
         bool leave_clicked = GuiButton(leave_btn, "Leave");
-        if (res >= 0 || esc_pressed) {
+        bool cancel_clicked = GuiButton(cancel_btn, "Cancel") || esc_pressed;
+        if (cancel_clicked) {
             ctx->popup_visible = false;
             ctx->exit_menu_mode = EXIT_MENU_NONE;
             ctx->exit_menu_escape_held = false;
@@ -585,9 +588,8 @@ void draw_global_popup(ClientContext *ctx) {
         DrawText(title, (int)(box.x + 24), (int)(box.y + 18), 24, COL_TITLE_ORANGE);
         DrawText(ctx->popup_text, (int)(box.x + 24), (int)(box.y + 58), 20, COL_TEXT_DARK);
 
-        Rectangle stage_btn = { box.x + 24.0f, box.y + 108.0f, 205.0f, 44.0f };
-        Rectangle leave_btn = { box.x + 24.0f, box.y + 158.0f, 205.0f, 44.0f };
-        Rectangle cancel_btn = { box.x + 250.0f, box.y + 108.0f, 186.0f, 44.0f };
+        Rectangle stage_btn = { box.x + 24.0f, box.y + 152.0f, 186.0f, 44.0f };
+        Rectangle cancel_btn = { box.x + 250.0f, box.y + 152.0f, 186.0f, 44.0f };
 
         if (GuiButton(stage_btn, "Back to Stage Select")) {
             ctx->popup_visible = false;
@@ -595,23 +597,6 @@ void draw_global_popup(ClientContext *ctx) {
             ctx->exit_menu_escape_held = false;
             ctx->popup_text[0] = '\0';
             net_send_exit_level(ctx);
-        }
-        if (GuiButton(leave_btn, "Leave & Close Room")) {
-            char nickname[MAX_NICKNAME_LEN];
-            strncpy(nickname, ctx->my_nickname, sizeof(nickname) - 1);
-            nickname[sizeof(nickname) - 1] = '\0';
-
-            net_leave_room(ctx);
-            char reason[MAX_ERROR_MSG_LEN];
-            snprintf(reason, sizeof(reason), "%s left the game. Room closed.", nickname);
-
-            ctx->popup_visible = true;
-            ctx->exit_menu_mode = EXIT_MENU_NONE;
-            ctx->exit_menu_escape_held = false;
-            strncpy(ctx->popup_text, reason, MAX_ERROR_MSG_LEN - 1);
-            ctx->popup_text[MAX_ERROR_MSG_LEN - 1] = '\0';
-            ctx->popup_kick_to_lobby = true;
-            ctx->current_screen = SCREEN_LOBBY;
         }
         if (GuiButton(cancel_btn, "Cancel") || esc_pressed) {
             ctx->popup_visible = false;

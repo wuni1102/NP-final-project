@@ -119,11 +119,28 @@ static void mock_step_physics_and_sync(ClientContext *ctx, const PktInputState *
         bool activated = (required == 0) || (m->active_players >= required);
 
         if (m->mech_type == MECH_COUNT_PLATFORM) {
-            uint8_t threshold = (def->init_value > 0) ? (uint8_t)def->init_value : 0;
+            uint8_t threshold = (m->required_players == MECH_REQUIRE_ALL_PLAYERS)
+                                ? room_player_count
+                                : ((def->init_value > 0) ? (uint8_t)def->init_value : m->required_players);
             if (threshold > 0 && m->active_players >= threshold) {
                 m->value = 0;
             } else if (threshold > 0) {
                 m->value = (int16_t)(threshold - m->active_players);
+            }
+
+            float target_y = (m->value == 0)
+                             ? (float)def->min_bound
+                             : (float)def->max_bound;
+            float move_speed = (m->value == 0)
+                               ? (float)def->speed
+                               : (float)def->speed * 0.5f;
+
+            if (m->y < target_y) {
+                m->y += move_speed * dt;
+                if (m->y > target_y) m->y = target_y;
+            } else if (m->y > target_y) {
+                m->y -= move_speed * dt;
+                if (m->y < target_y) m->y = target_y;
             }
         }
 

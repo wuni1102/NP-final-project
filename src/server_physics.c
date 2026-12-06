@@ -214,18 +214,19 @@ static void l1_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
             if (diff < 0) diff = 0;
             m->value = (int16_t)diff;
 
-            if (m->value == 0) {
-                /* 達標：往 min_bound 移動 */
-                if (m->y > (float)def->min_bound) {
-                    m->y -= (float)def->speed * dt;
-                    if (m->y < (float)def->min_bound) m->y = (float)def->min_bound;
-                }
-            } else {
-                /* 人數不足：緩慢退回 max_bound */
-                if (m->y < (float)def->max_bound) {
-                    m->y += (float)def->speed * 0.5f * dt;
-                    if (m->y > (float)def->max_bound) m->y = (float)def->max_bound;
-                }
+            float target_y = (m->value == 0)
+                             ? (float)def->min_bound
+                             : (float)def->max_bound;
+            float move_speed = (m->value == 0)
+                               ? (float)def->speed
+                               : (float)def->speed * 0.5f;
+
+            if (m->y < target_y) {
+                m->y += move_speed * dt;
+                if (m->y > target_y) m->y = target_y;
+            } else if (m->y > target_y) {
+                m->y -= move_speed * dt;
+                if (m->y < target_y) m->y = target_y;
             }
         } else if (m->mech_type == MECH_MOVING_PLATFORM) {
             oscillate_y(m, def, dt);

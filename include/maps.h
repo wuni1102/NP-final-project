@@ -128,10 +128,13 @@ static const LobbyMapData LOBBY_MAP = {
     .jump_velocity    = -460,
     .gravity          = 980,
     .floor            = { 0, 640, 1280, 80, 0, 0 },
-    .platform_count   = 2,
+    .platform_count   = 5,
     .platforms = {
-        { 140, 520, 260, 18, 0, 0 },
-        { 880, 500, 260, 18, 0, 0 }
+        { 140, 450, 260, 18, 0, 0 },
+        { 880, 500, 260, 18, 0, 0 },
+        { 680, 250, 260, 18, 0, 0 },
+        { 0,    0,    24,   720, 0, 0 }, /* 左牆 */
+        { 1256, 0,    24,   720, 0, 0 } /* 右牆 */
     }
 };
 
@@ -166,10 +169,10 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         },
         .mechanism_count  = 4,
         .mechanisms = {
-            /* ID 0: 左側計數板 (需 2 人站立啟動) */
-            { 0, MECH_COUNT_PLATFORM,  80,  476, 160, 20, 320, 476, 80,  2, 2 },
-            /* ID 1: 中央計數板 (需半數/3人站立升降躲避掃蕩桿) */
-            { 1, MECH_COUNT_PLATFORM,  620, 500, 180, 20, 380, 560, 90,  3, 3 },
+            /* ID 0: 左側計數板 (略高於中央板；滿員後上升至門平台上方兩個角色高度) */
+            { 0, MECH_COUNT_PLATFORM,  80, 376, 160, 20, 128, 376, 90, 0, MECH_REQUIRE_ALL_PLAYERS },
+            /* ID 1: 中央計數板 (初始與中央平台等高；滿員後下降超過一個角色高度) */
+            { 1, MECH_COUNT_PLATFORM,  620, 400, 180, 20, 472, 400, 90, 0, MECH_REQUIRE_ALL_PLAYERS },
             /* ID 2: 右側上下接駁升降板 */
             { 2, MECH_MOVING_PLATFORM, 1080,580, 140, 20, 400, 680-PLAYER_HEIGHT, 120, 1, 0 },
             /* ID 3: 中央水平來回掃蕩障礙桿 */
