@@ -45,6 +45,7 @@ typedef struct {
 
     /* Client 最新輸入與單幀消耗事件 */
     uint8_t raw_key_mask;
+    uint8_t prev_raw_key_mask;
     uint8_t eff_key_mask;
     uint8_t pending_chat_id;
     uint8_t pending_ping_active;
@@ -94,12 +95,19 @@ typedef struct ServerLevelState {
     uint8_t          l2_round_state;
     float            l2_fail_timer;
 
+    /* 關卡 3 鬼魂視線遲滯與順時針箭頭狀態 */
+    bool             l3_ghost_moving;
+    uint8_t          l3_ghost_dir;
+    float            l3_arrow_timer;
+
     /* 關卡 4 高台疊羅漢解鎖寬限計時 */
     float            l4_stack_unlock_timer;
 
-    /* 關卡 6 輪流控制狀態 */
+    /* 關卡 6 單角色延遲交棒狀態 */
     int8_t           l6_turn_slot;
-    bool             l6_airborne;
+    float            l6_hold_timer;
+    bool             l6_turn_acted;
+    bool             l6_turn_jumped;
 } ServerLevelState;
 
 /* =========================================================================

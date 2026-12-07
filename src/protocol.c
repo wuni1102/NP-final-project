@@ -387,6 +387,7 @@ uint32_t proto_pack_state_sync(uint8_t *dst, const PktStateSync *pkt) {
         write_i16(dst, &offset, p->active_ping_x);
         write_i16(dst, &offset, p->active_ping_y);
         write_u8(dst, &offset, p->has_active_ping);
+        write_u8(dst, &offset, p->input_mask);
     }
 
     write_i16(dst, &offset, pkt->key_x);
@@ -419,7 +420,7 @@ bool proto_unpack_state_sync(const uint8_t *src, uint32_t len, PktStateSync *out
     uint8_t p_count  = read_u8(src, &offset);
     if (p_count > MAX_PLAYERS_PER_ROOM) return false;
 
-    const size_t player_entry_size = 13; /* 1+2+2+1+1+1+2+2+1 */
+    const size_t player_entry_size = 14; /* 1+2+2+1+1+1+2+2+1+1 */
     if (len < 11 + (size_t)p_count * player_entry_size) return false;
 
     out->player_count = p_count;
@@ -434,6 +435,7 @@ bool proto_unpack_state_sync(const uint8_t *src, uint32_t len, PktStateSync *out
         p->active_ping_x   = read_i16(src, &offset);
         p->active_ping_y   = read_i16(src, &offset);
         p->has_active_ping = read_u8(src, &offset);
+        p->input_mask      = read_u8(src, &offset);
     }
 
     out->key_x      = read_i16(src, &offset);

@@ -318,6 +318,12 @@ static void mock_step_physics_and_sync(ClientContext *ctx, const PktInputState *
     p->active_ping_x   = input->ping_x;
     p->active_ping_y   = input->ping_y;
 
+    uint8_t cleaned_in = input->key_mask & (INPUT_KEY_LEFT | INPUT_KEY_RIGHT | INPUT_KEY_JUMP | INPUT_KEY_DOWN);
+    if ((cleaned_in & INPUT_KEY_LEFT) && (cleaned_in & INPUT_KEY_RIGHT)) {
+        cleaned_in &= (uint8_t)(~(INPUT_KEY_LEFT | INPUT_KEY_RIGHT));
+    }
+    p->input_mask = cleaned_in;
+
     sync.key_x           = (int16_t)g_mock.key_x;
     sync.key_y           = (int16_t)g_mock.key_y;
     sync.door_open       = g_mock.door_open ? 1 : 0;

@@ -210,8 +210,8 @@ static void draw_mechanism(const MechanismNetState *m, uint8_t player_count) {
             break;
         }
         case MECH_SYNC_BUTTON: {
-            /* 4. 時間同步按鈕 (value != 0 表示已踩下綠燈，否則紅燈) */
-            bool pressed = (m->value != 0);
+            /* 4. 時間同步按鈕 (value < 0 表示已踩下綠燈，value >= 0 為紅燈倒數) */
+            bool pressed = (m->value < 0);
             float bw = mw > 0 ? mw : 32.0f;
             float bh = mh > 0 ? mh : 16.0f;
             DrawRectangle(m->x - 2, m->y + 8, (int)(bw + 4), 8, (Color){ 110, 110, 115, 255 });
@@ -222,6 +222,46 @@ static void draw_mechanism(const MechanismNetState *m, uint8_t player_count) {
                 pressed ? (int)(bh * 0.25f) : (int)(bh * 0.625f),
                 pressed ? (Color){ 60, 205, 95, 255 } : (Color){ 235, 70, 70, 255 }
             );
+
+            /* 按鈕上方動態倒數小視窗 */
+            int rem_ms = (m->value >= 0) ? (int)m->value : ((-m->value) - 1);
+            if (rem_ms < 0) rem_ms = 0;
+            float rem_sec = (float)rem_ms / 1000.0f;
+
+            bool has_status = (m->active_players == 1 || m->active_players == 2);
+            float box_w = 68.0f;
+            float box_h = has_status ? 38.0f : 24.0f;
+            float box_x = (float)m->x + bw * 0.5f - box_w * 0.5f;
+            float box_y = (float)m->y - box_h - 8.0f;
+
+            Color border_col = pressed ? (Color){ 46, 175, 85, 255 } : COL_TEXT_INK;
+            Color time_col   = pressed ? (Color){ 35, 145, 70, 255 } : COL_TEXT_INK;
+            if (m->active_players == 1) {
+                border_col = (Color){ 46, 175, 85, 255 };
+                time_col   = (Color){ 35, 145, 70, 255 };
+            } else if (m->active_players == 2) {
+                border_col = (Color){ 220, 55, 55, 255 };
+                time_col   = (Color){ 220, 55, 55, 255 };
+            }
+
+            Rectangle win = { box_x, box_y, box_w, box_h };
+            DrawRectangleRounded(win, 0.25f, 6, (Color){ 255, 255, 255, 240 });
+            DrawRectangleRoundedLinesEx(win, 0.25f, 6, 2.0f, border_col);
+
+            char sec_txt[16];
+            snprintf(sec_txt, sizeof(sec_txt), "%.2fs", rem_sec);
+            int stw = MeasureText(sec_txt, 14);
+            DrawText(sec_txt, (int)(box_x + (box_w - stw) * 0.5f), (int)(box_y + 4), 14, time_col);
+
+            if (m->active_players == 1) {
+                const char *ok_txt = "OK";
+                int otw = MeasureText(ok_txt, 13);
+                DrawText(ok_txt, (int)(box_x + (box_w - otw) * 0.5f), (int)(box_y + 20), 13, (Color){ 46, 175, 85, 255 });
+            } else if (m->active_players == 2) {
+                const char *fail_txt = "FAIL";
+                int ftw = MeasureText(fail_txt, 13);
+                DrawText(fail_txt, (int)(box_x + (box_w - ftw) * 0.5f), (int)(box_y + 20), 13, (Color){ 220, 55, 55, 255 });
+            }
             break;
         }
         case MECH_GHOST: {
@@ -331,12 +371,27 @@ static void draw_key_and_door(const LevelMapData *map, const ClientContext *ctx)
 /* =========================================================================
  * 內部繪圖輔助：繪製單一玩家貓咪、氣泡與 Ping 波紋
  * ========================================================================= */
+static void draw_player_ping(const RenderPlayer *rp, Color body_col) {
+    if (rp->ping_timer <= 0.0f) return;
+    float progress = 1.0f - (rp->ping_timer / PING_DISPLAY_DURATION);
+    if (progress < 0.0f) progress = 0.0f;
+    if (progress > 1.0f) progress = 1.0f;
+    float radius   = 12.0f + progress * 46.0f;
+    uint8_t alpha  = (uint8_t)((1.0f - progress) * 230.0f);
+    Color ring_col = { body_col.r, body_col.g, body_col.b, alpha };
+
+    DrawCircleLines((int)rp->ping_x, (int)rp->ping_y, radius, ring_col);
+    DrawCircleLines((int)rp->ping_x, (int)rp->ping_y, radius * 0.65f, ring_col);
+    DrawCircle((int)rp->ping_x, (int)rp->ping_y, 5.0f, ring_col);
+}
+
 static void draw_player_cat(const ClientContext *ctx, int idx) {
     const RenderPlayer *rp = &ctx->render_players[idx];
     if (!rp->active) return;
+    if ((rp->state_flags & PSTATE_IN_DOOR) != 0) return;
 
     Color body_col = PLAYER_CAT_COLORS[idx % MAX_PLAYERS_PER_ROOM];
-    bool frozen    = ((rp->state_flags & PSTATE_FROZEN)   != 0);
+    bool frozen    = ((rp->state_flags & PSTATE_FROZEN) != 0);
 
     float x = rp->render_x;
     float y = rp->render_y;
@@ -375,17 +430,73 @@ static void draw_player_cat(const ClientContext *ctx, int idx) {
     }
 
     /* Mouse Ping 擴散波紋特效 */
-    if (rp->ping_timer > 0.0f) {
-        float progress = 1.0f - (rp->ping_timer / PING_DISPLAY_DURATION);
-        if (progress < 0.0f) progress = 0.0f;
-        if (progress > 1.0f) progress = 1.0f;
-        float radius   = 12.0f + progress * 46.0f;
-        uint8_t alpha  = (uint8_t)((1.0f - progress) * 230.0f);
-        Color ring_col = { body_col.r, body_col.g, body_col.b, alpha };
+    draw_player_ping(rp, body_col);
+}
 
-        DrawCircleLines((int)rp->ping_x, (int)rp->ping_y, radius, ring_col);
-        DrawCircleLines((int)rp->ping_x, (int)rp->ping_y, radius * 0.65f, ring_col);
-        DrawCircle((int)rp->ping_x, (int)rp->ping_y, 5.0f, ring_col);
+/* =========================================================================
+ * 內部繪圖輔助：關卡 5 (Unison Move) 操作比例 HUD
+ * ========================================================================= */
+static void draw_level5_input_hud(const ClientContext *ctx) {
+    const PktStateSync *snap = &ctx->current_snap;
+    int total = (int)snap->player_count;
+    if (total <= 0) {
+        total = (ctx->local_room_info.member_count > 0) ? (int)ctx->local_room_info.member_count : 1;
+    }
+
+    int cnt_w = 0, cnt_a = 0, cnt_s = 0, cnt_d = 0;
+    for (int i = 0; i < (int)snap->player_count && i < MAX_PLAYERS_PER_ROOM; i++) {
+        uint8_t mask = snap->players[i].input_mask;
+        if (mask & INPUT_KEY_JUMP)  cnt_w++;
+        if (mask & INPUT_KEY_LEFT)  cnt_a++;
+        if (mask & INPUT_KEY_DOWN)  cnt_s++;
+        if (mask & INPUT_KEY_RIGHT) cnt_d++;
+    }
+
+    const char *status_txt = "NO INPUT";
+    Color status_col = { 120, 110, 100, 255 };
+    if (cnt_a > 0 || cnt_d > 0) {
+        if ((cnt_a == total && cnt_d == 0) || (cnt_d == total && cnt_a == 0)) {
+            status_txt = "UNISON MOVE!";
+            status_col = (Color){ 46, 155, 85, 255 };
+        } else {
+            status_txt = "MISMATCH";
+            status_col = (Color){ 220, 75, 55, 255 };
+        }
+    }
+
+    Rectangle panel = { 16.0f, 48.0f, 236.0f, 134.0f };
+    DrawRectangleRounded(panel, 0.1f, 6, (Color){ 255, 255, 255, 230 });
+    DrawRectangleRoundedLinesEx(panel, 0.1f, 6, 2.0f, status_col);
+
+    DrawText(status_txt, (int)(panel.x + 12), (int)(panel.y + 8), 16, status_col);
+
+    const char *keys[4] = { "W", "A", "S", "D" };
+    int counts[4] = { cnt_w, cnt_a, cnt_s, cnt_d };
+    Color bar_cols[4] = {
+        { 95, 175, 230, 255 },
+        { 242, 128, 48, 255 },
+        { 155, 135, 210, 255 },
+        { 242, 128, 48, 255 }
+    };
+
+    for (int r = 0; r < 4; r++) {
+        float row_y = panel.y + 34.0f + r * 24.0f;
+        DrawText(keys[r], (int)(panel.x + 14), (int)row_y, 16, COL_TEXT_INK);
+
+        float bar_x = panel.x + 38.0f;
+        float bar_w = 136.0f;
+        float bar_h = 14.0f;
+        DrawRectangleRounded((Rectangle){ bar_x, row_y + 1.0f, bar_w, bar_h }, 0.35f, 4, (Color){ 230, 224, 214, 255 });
+
+        float ratio = (total > 0) ? ((float)counts[r] / (float)total) : 0.0f;
+        if (ratio > 1.0f) ratio = 1.0f;
+        if (ratio > 0.0f) {
+            DrawRectangleRounded((Rectangle){ bar_x, row_y + 1.0f, bar_w * ratio, bar_h }, 0.35f, 4, bar_cols[r]);
+        }
+
+        char ratio_txt[16];
+        snprintf(ratio_txt, sizeof(ratio_txt), "%d/%d", counts[r], total);
+        DrawText(ratio_txt, (int)(bar_x + bar_w + 10.0f), (int)row_y, 15, COL_TEXT_INK);
     }
 }
 
@@ -481,7 +592,9 @@ void draw_ingame_world(ClientContext *ctx) {
                 .h         = map->mechanisms[i].h,
                 .required_players = map->mechanisms[i].required_players,
                 .active_players   = 0,
-                .value     = map->mechanisms[i].init_value
+                .value     = (map->mechanisms[i].mech_type == MECH_SYNC_BUTTON)
+                             ? LEVEL2_COUNTDOWN_MS
+                             : map->mechanisms[i].init_value
             };
             draw_mechanism(&init_m,
                            ctx->local_room_info.member_count > 0
@@ -493,9 +606,22 @@ void draw_ingame_world(ClientContext *ctx) {
     /* 3. 繪製鑰匙與終點大門 */
     draw_key_and_door(map, ctx);
 
-    /* 4. 繪製所有在線玩家貓咪與特效 */
-    for (int i = 0; i < MAX_PLAYERS_PER_ROOM; i++) {
-        draw_player_cat(ctx, i);
+    /* 4. 繪製所有在線玩家貓咪與特效 (關卡 5 僅繪製單一共用角色避免重疊閃爍) */
+    if (lvl_id == 5) {
+        bool drew_shared = false;
+        for (int i = 0; i < MAX_PLAYERS_PER_ROOM; i++) {
+            if (!ctx->render_players[i].active) continue;
+            if (!drew_shared) {
+                draw_player_cat(ctx, i);
+                drew_shared = true;
+            } else {
+                draw_player_ping(&ctx->render_players[i], PLAYER_CAT_COLORS[i % MAX_PLAYERS_PER_ROOM]);
+            }
+        }
+    } else {
+        for (int i = 0; i < MAX_PLAYERS_PER_ROOM; i++) {
+            draw_player_cat(ctx, i);
+        }
     }
 
     /* 5. 頂部 HUD 資訊列 */
@@ -506,6 +632,11 @@ void draw_ingame_world(ClientContext *ctx) {
 
     const char *hud_right = "[WASD/Arrows] Move & Jump   [TAB / 1-6] Quick Chat   [Right Click] Ping   [ESC] Menu";
     DrawText(hud_right, WORLD_WIDTH - MeasureText(hud_right, 16) - 20, 11, 16, (Color){ 240, 225, 195, 255 });
+
+    /* 5b. 關卡 5 操作比例 HUD */
+    if (lvl_id == 5) {
+        draw_level5_input_hud(ctx);
+    }
 
     /* 6. Tab 快捷短語輪盤 (若按住 Tab) */
     draw_quick_chat_wheel();

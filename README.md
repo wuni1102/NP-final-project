@@ -5,7 +5,7 @@
 > **目前狀態**
 > - `make client` 可建置 Client；`make server` 可建置無 Raylib 相依的純 C Authoritative Multi-Room Server。
 > - `include/client_net.h` 預設 `ENABLE_MOCK_SERVER` 為 `0`，使用 TCP 連接 Server；Mock 模式可切換為 `1`，用於離線 UI 檢視。
-> - 房間 `player_id` 同步已完成。關卡 2 倒數 UI、全員進門操作與其他待完成項目列於 [`todo.md`](todo.md)。
+> - 房間 `player_id` 同步、關卡 2 按鈕倒數 UI、通用單向進門機制（`PSTATE_IN_DOOR`）、關卡 5 單一共用角色與 `input_mask` 操作比例 HUD，以及關卡 6 單角色延遲交棒空中接力皆已實作；後續 GUI 美化、數值微調與端對端驗收列於 [`todo.md`](todo.md)。
 > - 最新介面修正包含等待室提示移至畫面上方、房主皇冠避開暱稱、離開彈窗按鈕分開，以及關卡內統一使用 ESC 選單；詳見 [`changelog.md`](changelog.md)。
 > - 關卡 1 中央計數板已依實際房間人數滿員後下降，左側計數板依門平台高度設定上下界。
 
@@ -62,7 +62,7 @@ NP-final-project/
 | [`include/client_net.h`](include/client_net.h) | Client 網路 API 與 `ENABLE_MOCK_SERVER` 開關。 |
 | [`include/client_state.h`](include/client_state.h) | 畫面狀態列舉、玩家渲染狀態、`SharedNetBuffer` 與 `ClientContext`。 |
 | [`include/protocol.h`](include/protocol.h) | Client/Server 共用封包代碼、限制、payload 結構及序列化 API。 |
-| [`include/maps.h`](include/maps.h) | 1280×720 世界尺寸、碰撞尺寸、大廳配置、關卡 2 倒數參數與 6 個關卡的平台/機關初始資料。 |
+| [`include/maps.h`](include/maps.h) | 1280×720 世界尺寸、碰撞尺寸、大廳配置、關卡 2/關卡 6 可調參數與 6 個關卡的平台/機關初始資料。 |
 | [`include/server_physics.h`](include/server_physics.h) | Server 關卡策略模式介面 (`ILevelRules`) 與物理模擬 API。 |
 | [`include/server_state.h`](include/server_state.h) | Server 全域大廳狀態、雙層 ID (`conn_id`/`slot_id`)、房間狀態機與執行緒同步結構。 |
 | [`include/ui_menus.h`](include/ui_menus.h) | 選單模組介面。 |
@@ -134,7 +134,7 @@ make server
 8. 按 `Esc` 檢查關卡選單；關卡中只能返回關卡選擇或取消，不提供直接回到 Lobby 的操作。
 9. 確認關卡 1 兩個計數板會依實際站上人數向上下界移動；中央板滿員下降、左側板滿員上升。
 
-Mock 物理是 `client_net.c` 內的簡化實作，主要用於介面與單機操作檢查；它不模擬完整的多人權威伺服器，也不代表所有關卡合作規則已完成。離線模式下按 `S` 會在大門已開時觸發模擬通關。目前門內進出互動尚未實作；開門後的個別下鍵進門、再按下鍵退出，以及全員進門才通關規格列於 [`todo.md`](todo.md)。
+Mock 物理是 `client_net.c` 內的簡化實作，主要用於介面與單機操作檢查；它不模擬完整的多人權威伺服器，也不代表所有關卡合作規則已完成。離線模式下按 `S` 會在大門已開時觸發模擬通關；真實 TCP 模式下則由 Server 執行通用單向進門（`INPUT_KEY_DOWN` 邊緣觸發進入並鎖定 `PSTATE_IN_DOOR`）與全員進門通關判定。
 
 ### 真實 TCP 多人模式（預設）
 
@@ -185,10 +185,10 @@ Client 依登入畫面輸入的 IPv4 與 Port 建立 TCP 連線，預設值為 `
 | Server → Client | `S2C_LOGIN_OK`, `S2C_ERROR_MSG` | 登入結果與錯誤訊息。 |
 | Server → Client | `S2C_ROOM_LIST`, `S2C_ROOM_UPDATE` | 房間列表與房間成員/房主資訊。 |
 | Server → Client | `S2C_LEVEL_MENU`, `S2C_GAME_START` | 已通關關卡及開始關卡通知。 |
-| Server → Client | `S2C_STATE_SYNC` | 伺服器 tick、玩家狀態、鑰匙/大門與機關快照。 |
+| Server → Client | `S2C_STATE_SYNC` | 伺服器 tick、玩家狀態（含 `14` bytes 玩家快照與 `input_mask`）、鑰匙/大門與機關快照。 |
 | Server → Client | `S2C_LEVEL_CLEAR`, `S2C_ROOM_FORCE_CLOSED` | 通關結果與房間強制關閉通知。 |
 
-遊戲狀態由 Server 的獨立 Room Thread 以 60 Hz 步進並廣播權威快照、Client 負責輸入及渲染。各訊息 payload 欄位以 [`include/protocol.h`](include/protocol.h) 的結構與 [`src/protocol.c`](src/protocol.c) 的序列化順序為準。
+遊戲狀態由 Server 的獨立 Room Thread 以 60 Hz 步進並廣播權威快照、Client 負責輸入及渲染。各訊息 payload 欄位以 [`include/protocol.h`](include/protocol.h) 的結構與 [`src/protocol.c`](src/protocol.c) 的序列化順序為準。其中 `PlayerNetState` 新增 1 byte 欄位 `input_mask`（清理後的 `INPUT_KEY_*` 4-bit 遮罩，若同時按下左與右則清除左右 bit），`S2C_STATE_SYNC` 每位玩家的序列化長度更新為 **14 bytes**。
 
 ### Multi-Room `slot_id` 分配規範
 
@@ -210,9 +210,27 @@ Server 採用雙層 ID 生命週期解耦，支援無限多房並行（單房最
 - `MechanismNetState.value < 0`：玩家踩下按鈕瞬間鎖定剩餘時間並轉綠燈，編碼為 `-(locked_remaining_ms + 1)`（例如剩 `250 ms` 踩下則 `value = -251`；壓在 `0 ms` 則 `value = -1`）。
 - `MechanismNetState.active_players`：本輪挑戰狀態（`0` = 倒數進行中、`1` = 挑戰成功已開門、`2` = 挑戰失敗，維持 1.0 秒提示後重置回 `LEVEL2_COUNTDOWN_MS`）。
 
+### 通用單向進門規則（全關卡）
+
+- 當 `door_open == 1` 時，玩家角色與終點大門矩形重疊且觸發下鍵邊緣（`(raw_key_mask & INPUT_KEY_DOWN) && !(prev_raw_key_mask & INPUT_KEY_DOWN)`），Server 即為該玩家加上 `PSTATE_IN_DOOR`。
+- 一旦進入門內後不可再按鍵離開門（僅於掉落重生或關卡重置時清除 `PSTATE_IN_DOOR`）。
+- 門內玩家停止移動與跳躍（`vx = 0, vy = 0`）、不參與互推與疊羅漢、亦不受掃蕩桿或電風扇影響；Client 端以半透明與頭頂 `"IN DOOR"` 標記顯示。當場上所有在線角色皆進入門內時觸發 `S2C_LEVEL_CLEAR`。
+
+### 關卡 5（單一共用角色 + 全員同向）
+
+- 場上僅模擬一隻共用物理角色（以第一位在線槽位計算位置、速度與面向後同步給全房玩家，並關閉玩家互推與疊羅漢；Client 僅繪製第一位活躍角色）。
+- 只有當所有在線玩家同時輸入純左（`-1`）或同時輸入純右（`+1`）時共用角色才水平移動；單一玩家同時按左右視為無效（`0`），方向不一致或無輸入時水平速度為 `0`。跳躍維持只要任一玩家在地面按下即可觸發。
+- 每位玩家的 `PlayerNetState.input_mask` 保留各自清理後的按鍵遮罩，Client 於左上角 HUD 顯示 `W / A / S / D` 操作比例長條、`k/N` 計數與 `NO INPUT` / `MISMATCH` / `UNISON MOVE!` 狀態。
+
+### 關卡 6（單角色延遲交棒空中接力）
+
+- 關卡參數定義於 [`include/maps.h`](include/maps.h)：`LEVEL6_TURN_HOLD_SEC`（預設 `0.25f`，開始操作後維持控制權的延遲秒數）。
+- 場上僅維持一位共用角色，`S2C_STATE_SYNC` 在關卡 6 僅輸出 `player_count = 1`（`players[0]` 填入當前操作者 `l6_turn_slot` 的 `player_id` 與座標，實現無縫換色與交棒），不使用 `PSTATE_FROZEN`。
+- 當前操作者每次輪次內可使用一次跳躍邊緣觸發（無論地面或空中皆賦予 `PHYS_JUMP_VELOCITY`，支援跨峽谷空中接力）；一旦開始移動或跳躍即啟動 `l6_hold_timer = LEVEL6_TURN_HOLD_SEC`，歸零後自動交棒給下一位在線玩家。若角色掉落深淵，重置位置、鑰匙與控制權回第一位在線玩家。
+
 ## 地圖與關卡參數
 
-地圖世界固定為 1280×720，座標原點在左上角，X 向右、Y 向下。`GAME_LEVELS` 和 `LOBBY_MAP` 定義於 [`include/maps.h`](include/maps.h)，包含出生點、靜態平台、鑰匙、大門和動態機關初始資料。修改地形或機關時同步檢查對應的 `platform_count`/`mechanism_count`，並以 `PLAYER_WIDTH`、`PLAYER_HEIGHT` 等常數檢查碰撞位置。
+地圖世界固定為 1280×720，座標原點在左上角，X 向右、Y 向下。`GAME_LEVELS`、`LOBBY_MAP` 與關卡可調巨集（`LEVEL2_COUNTDOWN_MS`、`LEVEL2_MAX_SUM_ERROR_MS`、`LEVEL6_TURN_HOLD_SEC`）皆定義於 [`include/maps.h`](include/maps.h)，包含出生點、靜態平台、鑰匙、大門和動態機關初始資料。修改地形或機關時同步檢查對應的 `platform_count`/`mechanism_count`，並以 `PLAYER_WIDTH`、`PLAYER_HEIGHT` 等常數檢查碰撞位置。
 
 關卡目前仍需以實際遊玩調整跳躍距離、平台間距、機關觸發門檻、關卡 2 按鈕數量與選單提示；後續工作列於 [`todo.md`](todo.md)。
 

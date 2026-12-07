@@ -37,8 +37,14 @@ extern "C" {
 #define MAX_LOBBY_PLATFORMS     10
 
 /* 關卡 2 (Time Sync) 可調倒數參數 (單位：毫秒) */
-#define LEVEL2_COUNTDOWN_MS     10000
-#define LEVEL2_MAX_SUM_ERROR_MS 600
+#define LEVEL2_COUNTDOWN_MS       10000
+#define LEVEL2_MAX_SUM_ERROR_MS   600
+
+/* 關卡 3 (Ghost Gaze) 鬼魂停止時箭頭順時針轉動間隔秒數 */
+#define LEVEL3_ARROW_INTERVAL_SEC 0.8f
+
+/* 關卡 6 (Relay Jump) 開始操作後維持控制權的延遲秒數 */
+#define LEVEL6_TURN_HOLD_SEC    0.2f
 
 /* =========================================================================
  * 2. 動態機關類型列舉 (對應 protocol.h -> MechanismNetState.mech_type)
@@ -276,7 +282,7 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
             { 820,  680,  460,  40  }, /* 右半部地板 (中間留深坑增加難度) */
             { 0,    0,    24,   720 },
             { 1256, 0,    24,   720 },
-            { 760,  620,  100,  60,  0, 2 }  /* 中央疊羅漢小高台：需疊 2 人 */
+            { 760,  620,  100,  60,  0, 0 }  /* 中央高台 */
         },
         .mechanism_count  = 2,
         .mechanisms = {

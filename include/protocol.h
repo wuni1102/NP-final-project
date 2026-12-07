@@ -163,6 +163,7 @@ typedef struct {
     int16_t active_ping_x;
     int16_t active_ping_y;
     uint8_t has_active_ping;                 /* 1: 顯示波紋特效, 0: 不顯示 */
+    uint8_t input_mask;                      /* 當幀有效 INPUT_KEY_* 4-bit 遮罩 (供關卡 5 操作比例顯示) */
 } PlayerNetState;
 
 typedef struct {
