@@ -37,3 +37,17 @@ clean:
 
 clean-all: clean
 	$(MAKE) -C $(RAYLIB_DIR) clean
+
+# 一鍵啟動 10 個 client（略微錯開啟動時間，避免同時搶佔資源或視窗重疊）
+stress: client
+	@echo "啟動 10 個 client 進行壓力測試..."
+	@for i in 1 2 3 4 5 6 7 8 9 10; do \
+		./client & \
+		sleep 0.15; \
+	done
+	@echo "已啟動 10 個 ./client 背景行程。結束測試可執行: make stop-clients"
+
+# 一鍵關閉所有測試中的 client 行程
+stop-clients:
+	@pkill -f "./client" || true
+	@echo "已停止所有 ./client 行程"

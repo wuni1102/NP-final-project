@@ -583,13 +583,14 @@ void draw_global_popup(ClientContext *ctx) {
 
     if (ctx->exit_menu_mode == EXIT_MENU_GAME) {
         const char *title = "Match Menu";
-        DrawRectangleRounded(box, 0.08f, 8, COL_PANEL_BG);
-        DrawRectangleRoundedLinesEx(box, 0.08f, 8, 3.0f, COL_TITLE_ORANGE);
-        DrawText(title, (int)(box.x + 24), (int)(box.y + 18), 24, COL_TITLE_ORANGE);
-        DrawText(ctx->popup_text, (int)(box.x + 24), (int)(box.y + 58), 20, COL_TEXT_DARK);
+        Rectangle game_box = { (WORLD_WIDTH - 500) / 2.0f, (WORLD_HEIGHT - 220) / 2.0f, 500.0f, 220.0f };
+        DrawRectangleRounded(game_box, 0.08f, 8, COL_PANEL_BG);
+        DrawRectangleRoundedLinesEx(game_box, 0.08f, 8, 3.0f, COL_TITLE_ORANGE);
+        DrawText(title, (int)(game_box.x + 24), (int)(game_box.y + 18), 24, COL_TITLE_ORANGE);
+        DrawText(ctx->popup_text, (int)(game_box.x + 24), (int)(game_box.y + 58), 20, COL_TEXT_DARK);
 
-        Rectangle stage_btn = { box.x + 24.0f, box.y + 152.0f, 186.0f, 44.0f };
-        Rectangle cancel_btn = { box.x + 250.0f, box.y + 152.0f, 186.0f, 44.0f };
+        Rectangle stage_btn = { game_box.x + 24.0f, game_box.y + 152.0f, 210.0f, 44.0f };
+        Rectangle cancel_btn = { game_box.x + 266.0f, game_box.y + 152.0f, 210.0f, 44.0f };
 
         if (GuiButton(stage_btn, "Back to Stage Select")) {
             ctx->popup_visible = false;

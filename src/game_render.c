@@ -500,6 +500,63 @@ static void draw_level5_input_hud(const ClientContext *ctx) {
     }
 }
 
+static void draw_level2_timing_hud(const ClientContext *ctx, const LevelMapData *map) {
+    const PktStateSync *snap = &ctx->current_snap;
+    int player_count = (snap->player_count > 0)
+                     ? (int)snap->player_count
+                     : (ctx->local_room_info.member_count > 0
+                        ? (int)ctx->local_room_info.member_count
+                        : 1);
+    int32_t sum_ms = 0;
+    int button_count = 0;
+    bool round_success = true;
+    bool round_failed = false;
+
+    if (snap->mechanism_count > 0) {
+        for (int i = 0; i < snap->mechanism_count && i < MAX_MECHANISMS; i++) {
+            const MechanismNetState *m = &snap->mechanisms[i];
+            if (m->mech_type != MECH_SYNC_BUTTON) continue;
+            sum_ms += (m->value >= 0) ? (int32_t)m->value : -(int32_t)m->value - 1;
+            button_count++;
+            if (m->active_players != 1) round_success = false;
+            if (m->active_players == 2) round_failed = true;
+        }
+    } else {
+        round_success = false;
+        for (int i = 0; i < map->mechanism_count && i < MAX_INIT_MECHANISMS; i++) {
+            if (map->mechanisms[i].mech_type != MECH_SYNC_BUTTON) continue;
+            if (button_count >= player_count) break;
+            sum_ms += LEVEL2_COUNTDOWN_MS;
+            button_count++;
+        }
+    }
+
+    if (button_count == 0) return;
+
+    float sum_seconds = (float)sum_ms / 1000.0f;
+    float max_seconds = (float)player_count * 0.5f;
+    char timing_text[64];
+    snprintf(timing_text, sizeof(timing_text), "0.00 < %.2f < %.2f",
+             sum_seconds, max_seconds);
+
+    int text_width = MeasureText(timing_text, 18);
+    Rectangle panel = {
+        (WORLD_WIDTH - text_width - 28.0f) * 0.5f,
+        43.0f,
+        (float)(text_width + 28),
+        32.0f
+    };
+    Color text_color = round_success
+                     ? (Color){ 125, 235, 155, 255 }
+                     : round_failed
+                       ? (Color){ 255, 135, 125, 255 }
+                       : (Color){ 255, 235, 205, 255 };
+    DrawRectangleRounded(panel, 0.35f, 6, (Color){ 65, 52, 42, 225 });
+    DrawRectangleRoundedLinesEx(panel, 0.35f, 6, 1.5f, text_color);
+    DrawText(timing_text, (int)(panel.x + 14.0f), (int)(panel.y + 7.0f),
+             18, text_color);
+}
+
 /* =========================================================================
  * 內部繪圖輔助：Tab 六方位快捷短語輪盤
  * ========================================================================= */
@@ -632,6 +689,10 @@ void draw_ingame_world(ClientContext *ctx) {
 
     const char *hud_right = "[WASD/Arrows] Move & Jump   [TAB / 1-6] Quick Chat   [Right Click] Ping   [ESC] Menu";
     DrawText(hud_right, WORLD_WIDTH - MeasureText(hud_right, 16) - 20, 11, 16, (Color){ 240, 225, 195, 255 });
+
+    if (lvl_id == 2) {
+        draw_level2_timing_hud(ctx, map);
+    }
 
     /* 5b. 關卡 5 操作比例 HUD */
     if (lvl_id == 5) {

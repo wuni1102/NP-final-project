@@ -240,7 +240,6 @@ static void l1_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
                           ? lvl->active_player_count
                           : def->required_players;
             if (req == 0 && def->init_value > 0) req = (uint8_t)def->init_value;
-            if (req > lvl->active_player_count) req = lvl->active_player_count;
             m->required_players = req;
 
             int diff = (int)req - (int)on_plat;
@@ -289,6 +288,38 @@ static void l1_on_player_tick(ServerLevelState *lvl, const LevelMapData *map, fl
     }
 }
 
+static bool l2_is_button(const ServerMechPhys *m) {
+    return m->mech_type == MECH_SYNC_BUTTON;
+}
+
+static int32_t l2_button_remaining_ms(const ServerMechPhys *m) {
+    return m->pressed
+         ? (int32_t)m->locked_ms
+         : (int32_t)m->value;
+}
+
+static void apply_springs(ServerLevelState *lvl, const LevelMapData *map) {
+    for (int i = 0; i < lvl->mech_count && i < MAX_MECHANISMS; i++) {
+        const MechanismInitDef *def = &map->mechanisms[i];
+        const ServerMechPhys *m = &lvl->mechs[i];
+        if (m->mech_type != MECH_SPRING) continue;
+
+        float launch_vy = (def->init_value > 0) ? (float)def->init_value : 750.0f;
+        for (int s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
+            ServerPlayerPhys *p = &lvl->players[s];
+            if (!p->active || is_in_door(p)) continue;
+            if (p->vy >= 0.0f &&
+                aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
+                             m->x, m->y, (float)m->w, (float)m->h)) {
+                p->vy = -launch_vy;
+                p->grounded = false;
+                p->parent_slot = -1;
+                p->state_flags &= (uint8_t)(~PSTATE_GROUNDED);
+            }
+        }
+    }
+}
+
 /* =========================================================================
  * 關卡 2：TIME SYNC (10 個預置按鈕依人數 N 啟用前 N 個)
  * ========================================================================= */
@@ -297,6 +328,7 @@ static void l2_reset_buttons(ServerLevelState *lvl) {
     lvl->l2_fail_timer  = 0.0f;
     for (int i = 0; i < lvl->mech_count; i++) {
         ServerMechPhys *m = &lvl->mechs[i];
+        if (!l2_is_button(m)) continue;
         m->pressed        = false;
         m->timer_ms       = (float)LEVEL2_COUNTDOWN_MS;
         m->locked_ms      = LEVEL2_COUNTDOWN_MS;
@@ -305,25 +337,46 @@ static void l2_reset_buttons(ServerLevelState *lvl) {
     }
 }
 
+static void l2_restart_round(ServerLevelState *lvl, const LevelMapData *map) {
+    for (int s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
+        if (lvl->players[s].active) {
+            respawn_player(lvl, map, s);
+        }
+    }
+    lvl->door_open = (map->door_starts_open != 0);
+    l2_reset_buttons(lvl);
+}
+
 static void l2_on_init(ServerLevelState *lvl, const LevelMapData *map) {
+    (void)map;
     uint8_t n = lvl->active_player_count;
     if (n < 1) n = 1;
-    if (n > map->mechanism_count) n = map->mechanism_count;
-    if (n > MAX_MECHANISMS) n = MAX_MECHANISMS;
-    lvl->mech_count = n;
+    if (lvl->mech_count > MAX_MECHANISMS) lvl->mech_count = MAX_MECHANISMS;
+
+    uint8_t enabled_buttons = 0;
+    for (int i = 0; i < lvl->mech_count; i++) {
+        ServerMechPhys *m = &lvl->mechs[i];
+        if (!l2_is_button(m)) continue;
+        if (enabled_buttons < n) {
+            enabled_buttons++;
+        } else {
+            m->mech_type = MECH_NONE;
+        }
+    }
     l2_reset_buttons(lvl);
 }
 
 static void l2_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map, float dt,
                                  float *mech_dx, float *mech_dy) {
-    (void)map;
     (void)mech_dx;
     (void)mech_dy;
 
     if (lvl->l2_round_state == 1) {
         /* 挑戰成功：維持 active_players = 1 與開啟大門 */
         for (int i = 0; i < lvl->mech_count; i++) {
-            lvl->mechs[i].active_players = 1;
+            if (l2_is_button(&lvl->mechs[i])) {
+                lvl->mechs[i].active_players = 1;
+            }
         }
         return;
     }
@@ -332,10 +385,12 @@ static void l2_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
         /* 挑戰失敗：停留 1.0 秒顯示失敗狀態後全部重置 */
         lvl->l2_fail_timer -= dt;
         if (lvl->l2_fail_timer <= 0.0f) {
-            l2_reset_buttons(lvl);
+            l2_restart_round(lvl, map);
         } else {
             for (int i = 0; i < lvl->mech_count; i++) {
-                lvl->mechs[i].active_players = 2;
+                if (l2_is_button(&lvl->mechs[i])) {
+                    lvl->mechs[i].active_players = 2;
+                }
             }
         }
         return;
@@ -343,10 +398,17 @@ static void l2_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
 
     /* l2_round_state == 0: 倒數進行中 */
     bool any_timeout = false;
-    bool all_pressed = (lvl->mech_count > 0);
+    bool all_pressed = false;
+    for (int i = 0; i < lvl->mech_count; i++) {
+        if (l2_is_button(&lvl->mechs[i])) {
+            all_pressed = true;
+            break;
+        }
+    }
 
     for (int i = 0; i < lvl->mech_count; i++) {
         ServerMechPhys *m = &lvl->mechs[i];
+        if (!l2_is_button(m)) continue;
         if (!m->pressed) {
             m->timer_ms -= dt * 1000.0f;
             if (m->timer_ms <= 0.0f) {
@@ -388,31 +450,40 @@ static void l2_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
     if (all_pressed || any_timeout) {
         int32_t sum_ms = 0;
         for (int i = 0; i < lvl->mech_count; i++) {
-            if (lvl->mechs[i].pressed) {
-                sum_ms += (int32_t)lvl->mechs[i].locked_ms;
-            } else {
-                sum_ms += LEVEL2_COUNTDOWN_MS;
-            }
+            const ServerMechPhys *m = &lvl->mechs[i];
+            if (!l2_is_button(m)) continue;
+            sum_ms += l2_button_remaining_ms(m);
         }
 
-        if (sum_ms <= LEVEL2_MAX_SUM_ERROR_MS) {
+        int32_t max_sum_ms = (int32_t)lvl->active_player_count *
+                             LEVEL2_MAX_SUM_ERROR_MS_PER_PLAYER;
+        if (all_pressed && !any_timeout && sum_ms > 0 && sum_ms < max_sum_ms) {
             lvl->l2_round_state = 1;
             lvl->door_open = true;
             for (int i = 0; i < lvl->mech_count; i++) {
-                lvl->mechs[i].active_players = 1;
+                if (l2_is_button(&lvl->mechs[i])) {
+                    lvl->mechs[i].active_players = 1;
+                }
             }
         } else {
             lvl->l2_round_state = 2;
             lvl->l2_fail_timer  = 1.0f;
             for (int i = 0; i < lvl->mech_count; i++) {
-                lvl->mechs[i].active_players = 2;
+                if (l2_is_button(&lvl->mechs[i])) {
+                    lvl->mechs[i].active_players = 2;
+                }
             }
         }
     }
 }
 
+static void l2_on_player_tick(ServerLevelState *lvl, const LevelMapData *map, float dt) {
+    (void)dt;
+    apply_springs(lvl, map);
+}
+
 /* =========================================================================
- * 關卡 3：GHOST GAZE (視線遲滯停動 + 順時針箭頭輪轉 + 直線移動)
+ * 關卡 3：GHOST GAZE (視線停動 + 順時針箭頭輪轉 + 直線移動)
  * ========================================================================= */
 static uint8_t l3_next_clockwise_dir(uint8_t dir) {
     switch (dir) {
@@ -422,6 +493,25 @@ static uint8_t l3_next_clockwise_dir(uint8_t dir) {
         case 2:
         default: return 0; /* 左 -> 上 */
     }
+}
+
+static bool l3_ghost_entered_pipe_from_above(const ServerLevelState *lvl,
+                                            const ServerMechPhys *ghost,
+                                            float old_y) {
+    if (lvl->l3_ghost_dir != 1) return false;
+
+    float ghost_center_x = ghost->x + (float)ghost->w * 0.5f;
+    for (int i = 0; i < lvl->mech_count; i++) {
+        const ServerMechPhys *pipe = &lvl->mechs[i];
+        if (pipe->mech_type != MECH_GOAL_PIPE) continue;
+
+        bool centered_over_pipe = ghost_center_x >= pipe->x &&
+                                  ghost_center_x < pipe->x + (float)pipe->w;
+        bool crossed_pipe_top = old_y + (float)ghost->h <= pipe->y &&
+                                ghost->y + (float)ghost->h > pipe->y;
+        return centered_over_pipe && crossed_pipe_top;
+    }
+    return false;
 }
 
 static void l3_on_init(ServerLevelState *lvl, const LevelMapData *map) {
@@ -458,7 +548,7 @@ static void l3_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
 
     float g_cx = ghost->x + (float)ghost->w * 0.5f;
 
-    /* 檢查所有未進門在線玩家對鬼魂的視線狀態 (遲滯狀態機) */
+    /* 有任何玩家面向鬼魂就停止，只有全員背對時才移動 */
     int active_cnt  = 0;
     int looking_cnt = 0;
     for (int s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
@@ -471,13 +561,7 @@ static void l3_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
         }
     }
 
-    if (active_cnt > 0) {
-        if (looking_cnt == active_cnt) {
-            lvl->l3_ghost_moving = false;
-        } else if (looking_cnt == 0) {
-            lvl->l3_ghost_moving = true;
-        }
-    }
+    lvl->l3_ghost_moving = (active_cnt > 0 && looking_cnt == 0);
 
     if (!lvl->l3_ghost_moving) {
         /* 停止狀態：依 LEVEL3_ARROW_INTERVAL_SEC 順時針旋轉箭頭 */
@@ -489,24 +573,42 @@ static void l3_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
     } else {
         /* 移動狀態：鎖定方向沿直線等速移動並限制於外框邊界內 */
         float step = (float)ghost_def->speed * dt;
+        float old_y = ghost->y;
+        float next_x = ghost->x;
+        float next_y = ghost->y;
         switch (lvl->l3_ghost_dir) {
-            case 0: ghost->y -= step; break; /* 上 */
-            case 1: ghost->y += step; break; /* 下 */
-            case 2: ghost->x -= step; break; /* 左 */
-            case 3: ghost->x += step; break; /* 右 */
+            case 0: next_y -= step; break; /* 上 */
+            case 1: next_y += step; break; /* 下 */
+            case 2: next_x -= step; break; /* 左 */
+            case 3: next_x += step; break; /* 右 */
             default: break;
         }
 
         float min_x = 24.0f;
         float max_x = (float)(WORLD_WIDTH - 24 - ghost->w);
         float min_y = 24.0f;
-        float max_y = (float)(WORLD_HEIGHT - 40 - ghost->h);
-        if (ghost->x < min_x) ghost->x = min_x;
-        if (ghost->x > max_x) ghost->x = max_x;
-        if (ghost->y < min_y) ghost->y = min_y;
-        if (ghost->y > max_y) ghost->y = max_y;
+        float max_y = (float)(LEVEL3_ROOM_CEILING_Y - ghost->h);
+        if (next_x < min_x) next_x = min_x;
+        if (next_x > max_x) next_x = max_x;
+        if (next_y < min_y) next_y = min_y;
+        if (next_y > max_y) next_y = max_y;
 
-        /* 鑰匙互動：拾取並攜帶 -> 碰觸玩家轉交鑰匙，或直接碰觸大門開門 */
+        bool blocked = false;
+        for (int i = 0; i < map->platform_count; i++) {
+            const MapRect *platform = &map->platforms[i];
+            if (aabb_overlap(next_x, next_y, (float)ghost->w, (float)ghost->h,
+                             (float)platform->x, (float)platform->y,
+                             (float)platform->w, (float)platform->h)) {
+                blocked = true;
+                break;
+            }
+        }
+        if (!blocked) {
+            ghost->x = next_x;
+            ghost->y = next_y;
+        }
+
+        /* 鑰匙互動：拾取並攜帶 -> 向下進入目標水管開門，或碰觸玩家轉交 */
         if (!lvl->ghost_has_key && !lvl->door_open &&
             lvl->key_holder_slot < 0 && lvl->key_x >= 0.0f) {
             if (aabb_overlap(ghost->x, ghost->y, (float)ghost->w, (float)ghost->h,
@@ -519,28 +621,25 @@ static void l3_update_mechanisms(ServerLevelState *lvl, const LevelMapData *map,
             lvl->key_x = ghost->x + (float)ghost->w * 0.5f - KEY_WIDTH * 0.5f;
             lvl->key_y = ghost->y + (float)ghost->h * 0.5f;
 
-            bool handed_to_player = false;
-            for (int s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
-                ServerPlayerPhys *p = &lvl->players[s];
-                if (!p->active || is_in_door(p)) continue;
-                if (aabb_overlap(ghost->x, ghost->y, (float)ghost->w, (float)ghost->h,
-                                 p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT)) {
-                    lvl->ghost_has_key   = false;
-                    lvl->key_holder_slot = (int8_t)s;
-                    p->state_flags |= PSTATE_HAS_KEY;
-                    handed_to_player = true;
-                    break;
-                }
-            }
-
-            if (!handed_to_player && !lvl->door_open &&
-                aabb_overlap(ghost->x, ghost->y, (float)ghost->w, (float)ghost->h,
-                             (float)map->door_x, (float)map->door_y,
-                             (float)DOOR_WIDTH, (float)DOOR_HEIGHT)) {
+            if (l3_ghost_entered_pipe_from_above(lvl, ghost, old_y)) {
                 lvl->ghost_has_key = false;
-                lvl->door_open     = true;
                 lvl->key_x         = -100.0f;
                 lvl->key_y         = -100.0f;
+                lvl->door_open     = true;
+                lvl->l3_ghost_moving = false;
+                ghost->mech_type   = MECH_NONE;
+            } else {
+                for (int s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
+                    ServerPlayerPhys *p = &lvl->players[s];
+                    if (!p->active || is_in_door(p)) continue;
+                    if (aabb_overlap(ghost->x, ghost->y, (float)ghost->w, (float)ghost->h,
+                                     p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT)) {
+                        lvl->ghost_has_key   = false;
+                        lvl->key_holder_slot = (int8_t)s;
+                        p->state_flags |= PSTATE_HAS_KEY;
+                        break;
+                    }
+                }
             }
         }
     }
@@ -589,25 +688,7 @@ static void l4_on_player_tick(ServerLevelState *lvl, const LevelMapData *map, fl
         if (lvl->l4_stack_unlock_timer < 0.0f) lvl->l4_stack_unlock_timer = 0.0f;
     }
 
-    for (int i = 0; i < lvl->mech_count && i < MAX_MECHANISMS; i++) {
-        const MechanismInitDef *def = &map->mechanisms[i];
-        const ServerMechPhys *m = &lvl->mechs[i];
-        if (m->mech_type != MECH_SPRING) continue;
-
-        float launch_vy = (def->init_value > 0) ? (float)def->init_value : 750.0f;
-        for (int s = 0; s < MAX_PLAYERS_PER_ROOM; s++) {
-            ServerPlayerPhys *p = &lvl->players[s];
-            if (!p->active || is_in_door(p)) continue;
-            if (p->vy >= 0.0f &&
-                aabb_overlap(p->x, p->y, PLAYER_WIDTH, PLAYER_HEIGHT,
-                             m->x, m->y, (float)m->w, (float)m->h)) {
-                p->vy = -launch_vy;
-                p->grounded = false;
-                p->parent_slot = -1;
-                p->state_flags &= (uint8_t)(~PSTATE_GROUNDED);
-            }
-        }
-    }
+    apply_springs(lvl, map);
 }
 
 /* =========================================================================
@@ -753,7 +834,7 @@ static void l6_filter_inputs(ServerLevelState *lvl, const LevelMapData *map) {
  * ========================================================================= */
 static const ILevelRules LEVEL_RULES_TABLE[TOTAL_LEVELS] = {
     { 1, NULL,       NULL,             l1_update_mechanisms, l1_on_player_tick },
-    { 2, l2_on_init, NULL,             l2_update_mechanisms, NULL              },
+    { 2, l2_on_init, NULL,             l2_update_mechanisms, l2_on_player_tick },
     { 3, l3_on_init, NULL,             l3_update_mechanisms, NULL              },
     { 4, l4_on_init, NULL,             l4_update_mechanisms, l4_on_player_tick },
     { 5, l5_on_init, l5_filter_inputs, l5_update_mechanisms, NULL              },

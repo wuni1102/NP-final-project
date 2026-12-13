@@ -7,7 +7,7 @@
 > - `include/client_net.h` 預設 `ENABLE_MOCK_SERVER` 為 `0`，使用 TCP 連接 Server；Mock 模式可切換為 `1`，用於離線 UI 檢視。
 > - 房間 `player_id` 同步、關卡 2 按鈕倒數 UI、通用單向進門機制（`PSTATE_IN_DOOR`）、關卡 5 單一共用角色與 `input_mask` 操作比例 HUD，以及關卡 6 單角色延遲交棒空中接力皆已實作；後續 GUI 美化、數值微調與端對端驗收列於 [`todo.md`](todo.md)。
 > - 最新介面修正包含等待室提示移至畫面上方、房主皇冠避開暱稱、離開彈窗按鈕分開，以及關卡內統一使用 ESC 選單；詳見 [`changelog.md`](changelog.md)。
-> - 關卡 1 中央計數板已依實際房間人數滿員後下降，左側計數板依門平台高度設定上下界。
+> - 關卡 1 兩個計數板皆以兩位玩家作為啟動門檻；關卡 2 失敗後全員重生並重設計時，畫面頂端顯示累計時間及人數門檻；關卡 3 鬼魂移動會受靜態平台阻擋，持鑰匙由上方進入水管會開門並消失；關卡 4 右側無地板，墜落後重生。
 
 ## 目錄與程式碼架構
 
@@ -132,7 +132,8 @@ make server
 6. 在等待室確認房主開始提示與按鈕位於畫面上方，不會遮擋角色或地圖。
 7. 確認房主皇冠位於暱稱上方；離開 Lobby 或選關的 ESC 彈窗中，`Leave` 與 `Cancel` 按鈕彼此分開且不重疊。
 8. 按 `Esc` 檢查關卡選單；關卡中只能返回關卡選擇或取消，不提供直接回到 Lobby 的操作。
-9. 確認關卡 1 兩個計數板會依實際站上人數向上下界移動；中央板滿員下降、左側板滿員上升。
+9. 確認關卡 1 兩個計數板皆須兩人啟動；關卡 2 檢查頂端累計時間與 `玩家數 × 0.5 秒` 門檻，失敗提示後所有玩家重生且按鈕計時重設。
+10. 關卡 3 讓鬼魂朝平台移動，確認碰撞後不會穿越；關卡 4 從右側高台落下，確認角色重生至出生點。
 
 Mock 物理是 `client_net.c` 內的簡化實作，主要用於介面與單機操作檢查；它不模擬完整的多人權威伺服器，也不代表所有關卡合作規則已完成。離線模式下按 `S` 會在大門已開時觸發模擬通關；真實 TCP 模式下則由 Server 執行通用單向進門（`INPUT_KEY_DOWN` 邊緣觸發進入並鎖定 `PSTATE_IN_DOOR`）與全員進門通關判定。
 
@@ -202,13 +203,13 @@ Server 採用雙層 ID 生命週期解耦，支援無限多房並行（單房最
 
 關卡 2（Time Sync）的可調整參數定義於 [`include/maps.h`](include/maps.h)：
 - `LEVEL2_COUNTDOWN_MS`（暫定 `10000`）：按鈕初始倒數毫秒數。
-- `LEVEL2_MAX_SUM_ERROR_MS`（暫定 `600`）：全員按鈕剩餘毫秒總和通過門檻。
+- `LEVEL2_MAX_SUM_ERROR_MS_PER_PLAYER`（`500`）：總和通過門檻為房間玩家數 × 500 毫秒。
 - 地圖共預置 10 個 `MECH_SYNC_BUTTON`（上層平台 5 個、下層地板 5 個），開局依房內人數 $N$ 啟用前 $N$ 個（`mechanism_count = N`）。
 
 `S2C_STATE_SYNC` 中各 `MECH_SYNC_BUTTON` 欄位定義如下：
 - `MechanismNetState.value >= 0`：按鈕尚未踩下（紅燈倒數中），數值為剩餘毫秒數（由 `LEVEL2_COUNTDOWN_MS` 遞減至 `0`）。
 - `MechanismNetState.value < 0`：玩家踩下按鈕瞬間鎖定剩餘時間並轉綠燈，編碼為 `-(locked_remaining_ms + 1)`（例如剩 `250 ms` 踩下則 `value = -251`；壓在 `0 ms` 則 `value = -1`）。
-- `MechanismNetState.active_players`：本輪挑戰狀態（`0` = 倒數進行中、`1` = 挑戰成功已開門、`2` = 挑戰失敗，維持 1.0 秒提示後重置回 `LEVEL2_COUNTDOWN_MS`）。
+- `MechanismNetState.active_players`：本輪挑戰狀態（`0` = 倒數進行中、`1` = 挑戰成功已開門、`2` = 挑戰失敗；顯示 1.0 秒後全員重生並重設按鈕倒數）。
 
 ### 通用單向進門規則（全關卡）
 
@@ -230,7 +231,7 @@ Server 採用雙層 ID 生命週期解耦，支援無限多房並行（單房最
 
 ## 地圖與關卡參數
 
-地圖世界固定為 1280×720，座標原點在左上角，X 向右、Y 向下。`GAME_LEVELS`、`LOBBY_MAP` 與關卡可調巨集（`LEVEL2_COUNTDOWN_MS`、`LEVEL2_MAX_SUM_ERROR_MS`、`LEVEL6_TURN_HOLD_SEC`）皆定義於 [`include/maps.h`](include/maps.h)，包含出生點、靜態平台、鑰匙、大門和動態機關初始資料。修改地形或機關時同步檢查對應的 `platform_count`/`mechanism_count`，並以 `PLAYER_WIDTH`、`PLAYER_HEIGHT` 等常數檢查碰撞位置。
+地圖世界固定為 1280×720，座標原點在左上角，X 向右、Y 向下。`GAME_LEVELS`、`LOBBY_MAP` 與關卡可調巨集（`LEVEL2_COUNTDOWN_MS`、`LEVEL2_MAX_SUM_ERROR_MS_PER_PLAYER`、`LEVEL6_TURN_HOLD_SEC`）皆定義於 [`include/maps.h`](include/maps.h)，包含出生點、靜態平台、鑰匙、大門和動態機關初始資料。修改地形或機關時同步檢查對應的 `platform_count`/`mechanism_count`，並以 `PLAYER_WIDTH`、`PLAYER_HEIGHT` 等常數檢查碰撞位置。
 
 關卡目前仍需以實際遊玩調整跳躍距離、平台間距、機關觸發門檻、關卡 2 按鈕數量與選單提示；後續工作列於 [`todo.md`](todo.md)。
 

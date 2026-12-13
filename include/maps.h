@@ -38,10 +38,12 @@ extern "C" {
 
 /* 關卡 2 (Time Sync) 可調倒數參數 (單位：毫秒) */
 #define LEVEL2_COUNTDOWN_MS       10000
-#define LEVEL2_MAX_SUM_ERROR_MS   600
+#define LEVEL2_MAX_SUM_ERROR_MS_PER_PLAYER 500
 
 /* 關卡 3 (Ghost Gaze) 鬼魂停止時箭頭順時針轉動間隔秒數 */
 #define LEVEL3_ARROW_INTERVAL_SEC 0.8f
+#define LEVEL3_ROOM_CEILING_Y      460
+#define LEVEL3_ROOM_RIGHT_WALL_X   1036
 
 /* 關卡 6 (Relay Jump) 開始操作後維持控制權的延遲秒數 */
 #define LEVEL6_TURN_HOLD_SEC    0.2f
@@ -175,10 +177,10 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         },
         .mechanism_count  = 4,
         .mechanisms = {
-            /* ID 0: 左側計數板 (略高於中央板；滿員後上升至門平台上方兩個角色高度) */
-            { 0, MECH_COUNT_PLATFORM,  80, 376, 160, 20, 128, 376, 90, 0, MECH_REQUIRE_ALL_PLAYERS },
-            /* ID 1: 中央計數板 (初始與中央平台等高；滿員後下降超過一個角色高度) */
-            { 1, MECH_COUNT_PLATFORM,  620, 400, 180, 20, 472, 400, 90, 0, MECH_REQUIRE_ALL_PLAYERS },
+            /* ID 0: 左側計數板 (兩人啟動後上升至門平台上方兩個角色高度) */
+            { 0, MECH_COUNT_PLATFORM,  80, 376, 160, 20, 128, 376, 90, 0, 2 },
+            /* ID 1: 中央計數板 (兩人啟動後下降超過一個角色高度) */
+            { 1, MECH_COUNT_PLATFORM,  620, 400, 180, 20, 472, 400, 90, 0, 2 },
             /* ID 2: 右側上下接駁升降板 */
             { 2, MECH_MOVING_PLATFORM, 1080,580, 140, 20, 400, 680-PLAYER_HEIGHT, 120, 1, 0 },
             /* ID 3: 中央水平來回掃蕩障礙桿 */
@@ -209,7 +211,7 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
             { 1256, 0,    24,   720 },
             { 140,  440,  1000, 24  }  /* 中央懸空長平台 */
         },
-        .mechanism_count  = 10,
+        .mechanism_count  = 11,
         .mechanisms = {
             /* 預置 10 個紅色按鈕位置 (上層懸空平台 5 個、下層地板 5 個；Server 依實際人數 N 啟用前 N 個) */
             { 0, MECH_SYNC_BUTTON, 220, 424, 32, 16, 0, 0, 0, 0, 0 },
@@ -221,7 +223,9 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
             { 6, MECH_SYNC_BUTTON, 410, 664, 32, 16, 0, 0, 0, 0, 0 },
             { 7, MECH_SYNC_BUTTON, 600, 664, 32, 16, 0, 0, 0, 0, 0 },
             { 8, MECH_SYNC_BUTTON, 790, 664, 32, 16, 0, 0, 0, 0, 0 },
-            { 9, MECH_SYNC_BUTTON, 980, 664, 32, 16, 0, 0, 0, 0, 0 }
+            { 9, MECH_SYNC_BUTTON, 980, 664, 32, 16, 0, 0, 0, 0, 0 },
+            /* 左側彈簧床：從地面跳上中央懸空平台 */
+            { 10, MECH_SPRING,      24,  656, 36, 24, 0, 0, 0, 750 }
         }
     },
 
@@ -240,22 +244,23 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         .door_x           = 616,
         .door_y           = 586,
         .door_starts_open = 0,
-        .platform_count   = 8,
+        .platform_count   = 9,
         .platforms = {
             { 0,    0,    1280, 24  },
             { 0,    680,  1280, 40  },
             { 0,    0,    24,   720 },
             { 1256, 0,    24,   720 },
             { 220,  650,  840,  30  }, /* 下方大門房間地板 */
-            { 220,  460,  840,  24  }, /* 下方大門房間天花板 (隔離玩家直接跳上去) */
-            { 220,  460,  24,   220 }, /* 房間左牆 */
+            { 220,  LEVEL3_ROOM_CEILING_Y, 840, 24 }, /* 下方大門房間天花板 */
+            { 220,  LEVEL3_ROOM_CEILING_Y, 24,  220 }, /* 房間左牆 */
+            { LEVEL3_ROOM_RIGHT_WALL_X, LEVEL3_ROOM_CEILING_Y, 24, 220 }, /* 房間右牆 */
             { 220,  240,  840,  24  }  /* 上方水管平台 */
         },
         .mechanism_count  = 2,
         .mechanisms = {
             /* ID 0: 鬼魂 (init_value: 0=上, 1=下, 2=左, 3=右) */
             { 0, MECH_GHOST,     1120, 340, 40, 44, 100, 1180, 110, 0 },
-            /* ID 1: 目標綠色水管 (鬼魂持鑰匙觸碰後開啟下方大門) */
+            /* ID 1: 目標綠色水管 (鬼魂持鑰匙由正上方下降進入後開門並消失) */
             { 1, MECH_GOAL_PIPE, 616,  184, 48, 56, 0,   0,    0,   0 }
         }
     },
@@ -263,6 +268,7 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
     /* ---------------------------------------------------------------------
      * 關卡 4：電風扇與疊羅漢
      * 中央彈簧床 + 多人疊羅漢 + 右側升降電風扇吹拂 -> 取得右上鑰匙返回左下大門
+     * 右半部無地板，跌入深坑後重生
      * --------------------------------------------------------------------- */
     {
         .level_id         = 4,
@@ -271,18 +277,17 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         .spawn_y          = 640,
         .spawn_spacing_x  = 40,
         .key_x            = 980,
-        .key_y            = 260,
+        .key_y            = 300,
         .door_x           = 80,
         .door_y           = 616,
         .door_starts_open = 0,
-        .platform_count   = 6,
+        .platform_count   = 5,
         .platforms = {
             { 0,    0,    1280, 24  },
             { 0,    680,  640,  40  }, /* 左半部地板 */
-            { 820,  680,  460,  40  }, /* 右半部地板 (中間留深坑增加難度) */
             { 0,    0,    24,   720 },
             { 1256, 0,    24,   720 },
-            { 760,  620,  100,  60,  0, 0 }  /* 中央高台 */
+            { 860,  520,  100,  60,  0, 0 }  /* 中央高台 */
         },
         .mechanism_count  = 2,
         .mechanisms = {

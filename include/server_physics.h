@@ -95,7 +95,7 @@ typedef struct ServerLevelState {
     uint8_t          l2_round_state;
     float            l2_fail_timer;
 
-    /* 關卡 3 鬼魂視線遲滯與順時針箭頭狀態 */
+    /* 關卡 3 鬼魂視線狀態與順時針箭頭 */
     bool             l3_ghost_moving;
     uint8_t          l3_ghost_dir;
     float            l3_arrow_timer;
