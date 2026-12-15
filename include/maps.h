@@ -277,7 +277,7 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
         .spawn_y          = 640,
         .spawn_spacing_x  = 40,
         .key_x            = 980,
-        .key_y            = 300,
+        .key_y            = 320,
         .door_x           = 80,
         .door_y           = 616,
         .door_starts_open = 0,
@@ -294,7 +294,7 @@ static const LevelMapData GAME_LEVELS[TOTAL_LEVELS] = {
             /* ID 0: 彈簧床 (init_value: 彈跳向上初速度 750 px/s) */
             { 0, MECH_SPRING, 600,  656, 36, 24, 0,   0,   0,   750 },
             /* ID 1: 右側上下移動電風扇 (init_value: 向左吹風推力 220 px/s) */
-            { 1, MECH_FAN,    1140, 580, 48, 64, 180, 600, 100, -220 }
+            { 1, MECH_FAN,    1140, 580, 48, 64, 180, 600, 100, -190 }
         }
     },
 
